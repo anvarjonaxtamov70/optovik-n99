@@ -12,7 +12,7 @@ const copy={
  ru:{title:'AI Product Studio',open:'Открыть студию',close:'Закрыть',intro:'Подготовьте рекламное фото товара. Пока данные подтверждаются вручную.',photo:'Выберите фото товара',name:'Название товара на рекламе',model:'Модель автомобиля',fit:'Совместимость проверена',review:'Название и данные проверены',format:'Формат изображения',style:'Стиль рекламы',cutout:'Удаление фона с ИИ (тест)',cutoutNote:'Нужны локальные файлы модели. При ошибке отключите опцию и используйте исходное фото.',generate:'Подготовить рекламу',working:'Подготовка изображения…',cancel:'Отмена',preview:'Готовая реклама',download:'Скачать PNG',manual:'Проверьте результат. Реклама не сохраняется в каталог автоматически.',source:'JPG, PNG, WebP · до 15 МБ',badFile:'Недопустимый формат или размер файла.',badSize:'Недопустимые размеры изображения.',badText:'Проверьте данные или сократите текст.',failed:'Не удалось подготовить фото. Выберите другое фото или повторите попытку.',maskFailed:'ИИ не смог отделить фон. Проверьте файлы модели или отключите эту опцию.',cancelled:'Операция отменена.',local:'Локальный режим · анализ ИИ ещё не подключён'}
 };
 const base:CSSProperties={fontFamily:'Manrope_500Medium, Arial, sans-serif',fontSize:14,lineHeight:1.5,color:colors.ink};
-const button:CSSProperties={...base,padding:'12px 16px',borderRadius:12,border:'1px solid #bdd6e9',background:'#fff',cursor:'pointer',fontFamily:'Manrope_700Bold, Arial, sans-serif',fontWeight:600,minHeight:44};
+const button:CSSProperties={...base,padding:'12px 16px',borderRadius:12,borderWidth:1,borderStyle:'solid',borderColor:'#bdd6e9',background:'#fff',cursor:'pointer',fontFamily:'Manrope_700Bold, Arial, sans-serif',fontWeight:600,minHeight:44};
 const primary:CSSProperties={...button,background:'linear-gradient(180deg,#3A8DD0,#1D68A6)',color:'#fff',borderColor:colors.primary};
 const field:CSSProperties={...base,boxSizing:'border-box',width:'100%',border:'1px solid #c7dbe9',borderRadius:10,padding:12,background:'#fff'};
 const row:CSSProperties={display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'};
@@ -97,7 +97,7 @@ export function ProductStudio({nomi,model,images,imageLimit,blocked,onAttach}:Pr
    <div style={{display:'grid',gap:16,minWidth:0}}>
     <strong>{labels.step1}</strong>
     <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={busy||attaching} onChange={e=>{const file=e.currentTarget.files?.[0]??null;e.currentTarget.value='';void choose(file);}}/>
-    <button type="button" onClick={()=>fileInput.current?.click()} disabled={busy||attaching} style={{...button,border:'1px dashed '+colors.primary,background:colors.surfaceAlt,padding:14,display:'grid',justifyItems:'center',gap:8}}>
+    <button type="button" onClick={()=>fileInput.current?.click()} disabled={busy||attaching} style={{...button,borderStyle:'dashed',borderColor:colors.primary,background:colors.surfaceAlt,padding:14,display:'grid',justifyItems:'center',gap:8}}>
      {sourcePreview?<img src={sourcePreview} alt={labels.original} style={{maxWidth:'100%',height:112,objectFit:'contain',borderRadius:8}}/>:<span style={{fontSize:30,color:colors.primary}}>＋</span>}
      <span>{labels.choose}</span><small style={{fontWeight:400,overflowWrap:'anywhere'}}>{source?source.name:c.source}</small>
     </button>

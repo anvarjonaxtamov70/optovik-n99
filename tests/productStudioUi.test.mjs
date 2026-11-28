@@ -48,3 +48,9 @@ test('source preview URL is created on file selection and released on reset or u
  assert.match(ui,/clearSource\(\);setOpen\(false\)/);
  assert.doesNotMatch(ui,/useEffect\(\(\)=>\{if\(!source\)/);
 });
+
+test('studio buttons use consistent border properties when toggling selection',()=>{
+ const ui=read('src/components/admin/ProductStudio.web.tsx');
+ assert.match(ui,/borderWidth:1,borderStyle:'solid',borderColor:/);
+ assert.doesNotMatch(ui,/\.\.\.button,border:/);
+});
