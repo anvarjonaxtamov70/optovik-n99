@@ -29,7 +29,7 @@ const ITEMS: Item[] = [
 
 /** Noutbuk uchun chap menyu: bo'limlar, yangi buyurtmalar soni, chiqish. */
 export function AdminSidebar() {
-  const { t } = useT();
+  const { t, lang, setLang } = useT();
   const pathname = usePathname();
   const account = useAccount();
   const { orders } = useAdminOrders(300);
@@ -63,6 +63,8 @@ export function AdminSidebar() {
       </View>
       <View style={styles.flex} />
       <View style={styles.footer}>
+        <Txt variant="tiny" style={styles.email}>{t('lang.title')}</Txt>
+        <View style={styles.languages}>{(['uz','ru'] as const).map(value=><Pressable key={value} accessibilityRole="button" accessibilityState={{selected:lang===value}} accessibilityLabel={t(value==='uz'?'lang.uz':'lang.ru')} onPress={()=>setLang(value)} style={[styles.language,lang===value&&styles.itemOn]}><Txt variant="smallStrong" color={lang===value?colors.primary:colors.muted}>{t(value==='uz'?'lang.uz':'lang.ru')}</Txt></Pressable>)}</View>
         {account.email ? <Txt variant="tiny" numberOfLines={1} style={styles.email}>{account.email}</Txt> : null}
         <NavItem label={t('admin.signOut')} icon="log-out-outline" danger onPress={() => void adminSignOut()} />
       </View>
@@ -95,5 +97,7 @@ const styles = StyleSheet.create({
   badge: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: colors.sale, alignItems: 'center', justifyContent: 'center' },
   badgeText: { lineHeight: 14 },
   footer: { gap: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, paddingTop: 12 },
+  languages: {flexDirection:'row',gap:4},
+  language: {flex:1,minHeight:40,alignItems:'center',justifyContent:'center',borderRadius:radius.sm},
   email: { paddingHorizontal: 12 },
 });
