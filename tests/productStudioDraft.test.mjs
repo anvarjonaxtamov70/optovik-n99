@@ -16,3 +16,9 @@ test('attachment preserves existing image order and never evicts original or exc
  assert.equal(appendStudioImage(images,url,1),images);assert.equal(appendStudioImage(images,images[0],8),images);
  assert.equal(appendStudioImage(images,'http://bad.test/ad.png',8),images);
 });
+
+test('old backend remains readable but Russian title is never fabricated',()=>{
+ assert.equal(readStudioAnalysis({draft,quota}).draft.nomiRu,undefined);
+ assert.equal(readStudioAnalysis({draft:{...draft,nomiRu:'Фильтр'},quota}).draft.nomiRu,'Фильтр');
+ assert.throws(()=>readStudioAnalysis({draft:{...draft,nomiRu:7},quota}),/studio-invalid-response/);
+});

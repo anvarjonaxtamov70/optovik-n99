@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analysisSize,containStudioImage,fitStudioText,studioArtworkLayout,studioImageMime,studioSourceSize} from '../src/domain/productStudioArtwork.ts';
+import {studioAlphaBounds,analysisSize,containStudioImage,fitStudioText,studioArtworkLayout,studioImageMime,studioSourceSize} from '../src/domain/productStudioArtwork.ts';
 import {prepareStudioAnalysis,renderStudioArtwork} from '../src/lib/productStudioCanvas.web.ts';
 const reviewed={approved:true,nomi:'Moy filtri',model:'Cobalt',fitmentConfirmed:true,template:'premium',format:'square'};
 test('analysis copy scales proportionally without enlargement',()=>{
@@ -69,4 +69,10 @@ test('invalid type and cancelled work do not decode; failed export closes bitmap
  const runtime={...f.runtime,canvas:()=>({...f.runtime.canvas(),toBlob:cb=>cb(null)})};
  await assert.rejects(prepareStudioAnalysis(source,undefined,runtime),/studio-export-failed/);
  assert.deepEqual(f.counts(),{closed:1,decoded:1});
+});
+
+test('transparent margins are trimmed without discarding partially transparent edges',()=>{
+ const pixels=new Uint8ClampedArray(6*4*4);pixels[(1*6+2)*4+3]=1;pixels[(2*6+3)*4+3]=255;
+ assert.deepEqual(studioAlphaBounds(pixels,6,4),{x:2,y:1,width:2,height:2});
+ assert.throws(()=>studioAlphaBounds(new Uint8ClampedArray(4),1,1),/studio-mask-uncertain/);
 });

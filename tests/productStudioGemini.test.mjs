@@ -5,7 +5,7 @@ import {createStudioGemini, STUDIO_MODEL} from '../backend/product-studio-gemini
 // Synthetic signature fixture. The future HTTP intake must fully decode real images.
 const bytes = new Uint8Array([255,216,255,224,0,1]);
 const image = {bytes,meta:{mime:'image/jpeg',bytes:bytes.length,width:100,height:100}};
-const result = {nomi:'Moy filtri',brend:'GM',artikul:'123',modelSuggestion:'Cobalt',tavsifUz:'Moy filtri',tavsifRu:'Масляный фильтр'};
+const result = {nomi:'Moy filtri',nomiRu:'Масляный фильтр',brend:'GM',artikul:'123',modelSuggestion:'Cobalt',tavsifUz:'Moy filtri',tavsifRu:'Масляный фильтр'};
 const ok = raw => new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(raw)}]}}]}));
 const config = {apiKey:'test-key',enabled:true,freeProjectConfirmed:true};
 const adapter = fetchImpl => createStudioGemini({...config,fetchImpl});

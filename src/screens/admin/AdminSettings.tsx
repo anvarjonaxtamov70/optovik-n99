@@ -1,12 +1,12 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAdminShell } from '../../components/admin/AdminShell';
 import { BottomBar, barButton } from '../../components/ui/BottomBar';
 import { Button } from '../../components/ui/Button';
-import { Card, SwitchRow } from '../../components/ui/Controls';
+import { Card, Chip, SwitchRow } from '../../components/ui/Controls';
 import { Field, PhoneField } from '../../components/ui/Field';
 import { goBack, Header } from '../../components/ui/Header';
 import { Txt } from '../../components/ui/Txt';
@@ -26,7 +26,7 @@ export default function AdminSettings() {
 
 function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialKey: string; secure: boolean }) {
   const insets = useSafeAreaInsets();
-  const { t, money } = useT();
+  const { t, money, lang, setLang } = useT();
   const { sidebar } = useAdminShell();
   const { width } = useWindowDimensions();
   const wide = width >= layout.wide;
@@ -141,6 +141,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
       <Header title={t('admin.settings')} back={!sidebar} />
       <KeyboardAvoidingView style={styles.root} behavior="padding">
         <ScrollView contentContainerStyle={[styles.body, wide && styles.bodyWide, { paddingBottom: insets.bottom + 110 }]} keyboardShouldPersistTaps="handled">
+          {Platform.OS==='web'&&<Card style={styles.gap}><Txt variant="h3">{t('lang.title')}</Txt><View style={{flexDirection:'row',gap:8}}><Chip label={t('lang.uz')} selected={lang==='uz'} onPress={()=>setLang('uz')}/><Chip label={t('lang.ru')} selected={lang==='ru'} onPress={()=>setLang('ru')}/></View></Card>}
           {wide ? <View style={styles.columns}>{shop}{rest}</View> : <>{shop}{rest}</>}
         </ScrollView>
       </KeyboardAvoidingView>

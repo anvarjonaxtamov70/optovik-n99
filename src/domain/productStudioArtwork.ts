@@ -68,3 +68,13 @@ export function fitStudioText(value:string,measure:(line:string,size:number)=>nu
   }
   return studioFail('studio-artwork-text-too-long');
 }
+
+// Tight crop of transparent margins; keep all nonzero alpha, including fine metal edges.
+export function studioAlphaBounds(rgba:Uint8ClampedArray,width:number,height:number):StudioRect{
+ studioSourceSize(width,height);
+ if(rgba.length!==width*height*4)return studioFail('studio-mask-output');
+ let minX=width,minY=height,maxX=-1,maxY=-1;
+ for(let y=0;y<height;y++)for(let x=0;x<width;x++)if(rgba[(y*width+x)*4+3]>0){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);}
+ if(maxX<minX)return studioFail('studio-mask-uncertain');
+ return {x:minX,y:minY,width:maxX-minX+1,height:maxY-minY+1};
+}

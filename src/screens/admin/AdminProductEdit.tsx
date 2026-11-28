@@ -204,7 +204,7 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
       <Field label={t('admin.product.oldPrice')} value={form.eskiNarx} onChangeText={(v) => set({ eskiNarx: v.replace(/\D/g, '') })} keyboardType="number-pad" error={err('eskiNarx')} />
       <Txt variant="label">{t('admin.product.unit')}</Txt>
       <View style={styles.wrap}>
-        {UNITS.map((u) => <Chip key={u} label={u} selected={(form.birlik || 'dona') === u} onPress={() => set({ birlik: u === 'dona' ? '' : u })} />)}
+        {UNITS.map((u) => <Chip key={u} label={lang==='ru'?({dona:'шт.',komplekt:'комплект',juft:'пара',litr:'литр',metr:'метр'} as Record<string,string>)[u]??u:u} selected={(form.birlik || 'dona') === u} onPress={() => set({ birlik: u === 'dona' ? '' : u })} />)}
       </View>
     </Card>
   );
@@ -214,7 +214,7 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
       <Field label={t('admin.product.brand')} value={form.brend} onChangeText={(v) => set({ brend: v })} maxLength={60} placeholder="GM, Valeo, Bosch…" />
       <Field label={t('admin.product.models')} value={form.model} onChangeText={(v) => set({ model: v })} hint={t('admin.product.modelsHint')} maxLength={300} />
       <View style={styles.wrap}>
-        {['Universal', ...CAR_MODELS.map((m) => m.name)].map((n) => <Chip key={n} label={n} selected={hasModel(n)} onPress={() => toggleModel(n)} />)}
+        {['Universal', ...CAR_MODELS.map((m) => m.name)].map((n) => <Chip key={n} label={n==='Universal'?(lang==='ru'?'Универсальный':'Universal'):n} selected={hasModel(n)} onPress={() => toggleModel(n)} />)}
       </View>
       <Field label={t('admin.product.description')} value={form.tavsif} onChangeText={(v) => set({ tavsif: v })} multiline maxLength={5000} />
     </Card>
@@ -240,13 +240,14 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
         ) : undefined} />
       <KeyboardAvoidingView style={styles.root} behavior="padding">
         <ScrollView ref={scroll} contentContainerStyle={[styles.body, wide && styles.bodyWide, { paddingBottom: insets.bottom + (stacked ? 170 : 110) }]} keyboardShouldPersistTaps="handled">
+          {IS_WEB && <ProductStudio key={studioVersion} nomi={form.nomi} model={form.model} images={form.rasmlar} imageLimit={imageLimit} blocked={busy||uploading||studioUploading||!media.key} onAttach={attachStudioImage} />}
           {wide ? (
             <View style={styles.columns}>
-              <Column>{images}{IS_WEB && <ProductStudio key={studioVersion} nomi={form.nomi} model={form.model} images={form.rasmlar} imageLimit={imageLimit} blocked={busy||uploading||studioUploading||!media.key} onAttach={attachStudioImage} />}{main}</Column>
+              <Column>{images}{main}</Column>
               <Column>{details}{flags}</Column>
             </View>
           ) : (
-            <>{images}{IS_WEB && <ProductStudio key={studioVersion} nomi={form.nomi} model={form.model} images={form.rasmlar} imageLimit={imageLimit} blocked={busy||uploading||studioUploading||!media.key} onAttach={attachStudioImage} />}{main}{details}{flags}</>
+            <>{images}{main}{details}{flags}</>
           )}
         </ScrollView>
       </KeyboardAvoidingView>

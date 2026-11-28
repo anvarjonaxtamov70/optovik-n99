@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 test('studio is web-only with native stub and editor reset after save-next',()=>{
  const screen=read('src/screens/admin/AdminProductEdit.tsx');
- assert.equal((screen.match(/IS_WEB && <ProductStudio key=\{studioVersion\}/g)||[]).length,2);
+ assert.equal((screen.match(/IS_WEB && <ProductStudio key=\{studioVersion\}/g)||[]).length,1);
  assert.match(screen,/setStudioVersion\(v => v \+ 1\)/);
  assert.match(read('src/components/admin/ProductStudio.tsx'),/return null/);
 });
@@ -30,4 +30,13 @@ test('worker public file is loaded at runtime, not via Metro static new URL tran
  const code=read('src/lib/productStudioCutout.web.ts');
  assert.match(code,/new Worker\(workerUrl,/);
  assert.doesNotMatch(code,/new Worker\(new URL/);
+});
+
+test('studio has a full-width layout and global language controls',()=>{
+ const screen=read('src/screens/admin/AdminProductEdit.tsx');
+ assert.ok(screen.indexOf('<ProductStudio key=')<screen.indexOf('<View style={styles.columns}>'));
+ assert.match(read('src/components/admin/AdminShell.tsx'),/setLang\(value\)/);
+ assert.match(read('src/screens/admin/AdminSettings.tsx'),/setLang\('uz'\)/);
+ const ui=read('src/components/admin/ProductStudio.web.tsx');
+ assert.match(ui,/Manrope_500Medium/);assert.match(ui,/analysis\.draft\.nomiRu/);assert.match(ui,/fileInput\.current\?\.click/);
 });

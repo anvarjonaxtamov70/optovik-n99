@@ -1,5 +1,5 @@
 // Browser-only local photo preparation and artwork. Never import into native screens.
-import {analysisSize,containStudioImage,fitStudioText,studioArtworkLayout,studioFail,studioImageMime,studioSourceSize,STUDIO_ANALYSIS_LIMITS,STUDIO_ARTWORK_LIMITS,STUDIO_SOURCE_LIMITS,type StudioArtworkInput} from '../domain/productStudioArtwork.ts';
+import {studioAlphaBounds,type StudioRect,analysisSize,containStudioImage,fitStudioText,studioArtworkLayout,studioFail,studioImageMime,studioSourceSize,STUDIO_ANALYSIS_LIMITS,STUDIO_ARTWORK_LIMITS,STUDIO_SOURCE_LIMITS,type StudioArtworkInput} from '../domain/productStudioArtwork.ts';
 type Runtime={decode:(source:Blob)=>Promise<ImageBitmap>;canvas:()=>HTMLCanvasElement};
 function browserRuntime():Runtime{
   if(typeof document==='undefined'||typeof createImageBitmap!=='function')return studioFail('studio-browser-unavailable');
@@ -57,12 +57,15 @@ export async function renderStudioArtwork(source:Blob,input:StudioArtworkInput,o
     gradient.addColorStop(0,p.top);gradient.addColorStop(1,p.bottom);
     ctx.fillStyle=gradient;ctx.fillRect(0,0,width,height);
     ctx.textBaseline='top';ctx.font=font(28,700);ctx.fillStyle=p.accent;ctx.fillText('OPTOVIK N99',76,48);
-    ctx.fillStyle=p.card;ctx.beginPath();ctx.roundRect(photo.x,photo.y,photo.width,photo.height,34);ctx.fill();
-    const inset=options.transparentCutout===true?60:24;
-    const rect=containStudioImage(image.width,image.height,{x:photo.x+inset,y:photo.y+inset,width:photo.width-2*inset,height:photo.height-2*inset});
+    // Transparent product cutouts sit directly in the studio, not inside a white card.
+    if(options.transparentCutout!==true){ctx.fillStyle=p.card;ctx.beginPath();ctx.roundRect(photo.x,photo.y,photo.width,photo.height,34);ctx.fill();}
+    const inset=options.transparentCutout===true?12:6;
+    let crop:StudioRect|undefined;
+    if(options.transparentCutout===true){const scratch=runtime.canvas();scratch.width=image.width;scratch.height=image.height;const layer=scratch.getContext('2d');if(!layer)return studioFail('studio-canvas-unavailable');layer.drawImage(image,0,0);crop=studioAlphaBounds(layer.getImageData(0,0,image.width,image.height).data,image.width,image.height);scratch.width=1;scratch.height=1;}
+    const rect=containStudioImage(crop?.width??image.width,crop?.height??image.height,{x:photo.x+inset,y:photo.y+inset,width:photo.width-2*inset,height:photo.height-2*inset});
     ctx.save();ctx.beginPath();ctx.roundRect(photo.x,photo.y,photo.width,photo.height,34);ctx.clip();
     if(options.transparentCutout===true){ctx.shadowColor='rgba(10,25,45,0.20)';ctx.shadowBlur=25;ctx.shadowOffsetY=12;}
-    ctx.drawImage(image,rect.x,rect.y,rect.width,rect.height);ctx.restore();
+    if(crop)ctx.drawImage(image,crop.x,crop.y,crop.width,crop.height,rect.x,rect.y,rect.width,rect.height);else ctx.drawImage(image,rect.x,rect.y,rect.width,rect.height);ctx.restore();
     const measure=(value:string,size:number,weight:number)=>{ctx.font=font(size,weight);return ctx.measureText(value).width;};
     const title=fitStudioText(nomi,(s,z)=>measure(s,z,700),text.width,2,52,32);
     const fitment=fitStudioText(model,(s,z)=>measure(s,z,400),text.width,2,32,22);
