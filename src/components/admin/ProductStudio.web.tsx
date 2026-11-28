@@ -37,23 +37,23 @@ export function ProductStudio({nomi,model,images,imageLimit,blocked,onAttach}:Pr
  const [sourcePreview,setSourcePreview]=useState('');
  const fileInput=useRef<HTMLInputElement>(null);
  const [analysis,setAnalysis]=useState<StudioAnalysis|null>(null),[artwork,setArtwork]=useState<Blob|null>(null),[attaching,setAttaching]=useState(false),[attachedUrl,setAttachedUrl]=useState('');
- const active=useRef<AbortController|null>(null),engine=useRef<ReturnType<typeof createStudioCutoutEngine>|null>(null),url=useRef('');
- useEffect(()=>()=>{active.current?.abort();active.current=null;engine.current?.dispose();engine.current=null;if(url.current)URL.revokeObjectURL(url.current);url.current='';},[]);
- useEffect(()=>{if(!source){setSourcePreview('');return;}const next=URL.createObjectURL(source);setSourcePreview(next);return ()=>URL.revokeObjectURL(next);},[source]);
+ const active=useRef<AbortController|null>(null),engine=useRef<ReturnType<typeof createStudioCutoutEngine>|null>(null),url=useRef(''),sourceUrl=useRef('');
+ useEffect(()=>()=>{active.current?.abort();active.current=null;engine.current?.dispose();engine.current=null;if(url.current)URL.revokeObjectURL(url.current);url.current='';if(sourceUrl.current)URL.revokeObjectURL(sourceUrl.current);sourceUrl.current='';},[]);
+ function clearSource(){if(sourceUrl.current)URL.revokeObjectURL(sourceUrl.current);sourceUrl.current='';setSourcePreview('');setSource(null);}
  function clearPreview(){if(url.current)URL.revokeObjectURL(url.current);url.current='';setPreview('');setArtwork(null);setAttachedUrl('');}
  function resetReview(){setReview(false);setFit(false);clearPreview();setError('');}
  function show(){setName(nomi);setCar(model);resetReview();setOpen(true);}
- function hide(){if(active.current||attaching)return;clearPreview();setAnalysis(null);engine.current?.dispose();engine.current=null;setSource(null);setOpen(false);setError('');}
+ function hide(){if(active.current||attaching)return;clearPreview();setAnalysis(null);engine.current?.dispose();engine.current=null;clearSource();setOpen(false);setError('');}
  async function choose(file:File|null){
   if(active.current||attaching)return;
-  resetReview();setAnalysis(null);setSource(null);
+  resetReview();setAnalysis(null);clearSource();
   if(!file)return;
   const controller=new AbortController();active.current=controller;setBusy(true);
   try{
    if(file.size<1||file.size>STUDIO_SOURCE_LIMITS.bytes)throw Error('studio-source-size');
    const mime=studioImageMime(new Uint8Array(await file.slice(0,12).arrayBuffer()));
    if(!mime||(file.type&&file.type!==mime))throw Error('studio-source-type');
-   if(active.current===controller&&!controller.signal.aborted)setSource(file);
+   if(active.current===controller&&!controller.signal.aborted){sourceUrl.current=URL.createObjectURL(file);setSourcePreview(sourceUrl.current);setSource(file);}
   }catch(e){if(active.current===controller)setError(message(e,c));}
   finally{if(active.current===controller){active.current=null;setBusy(false);}}
  }

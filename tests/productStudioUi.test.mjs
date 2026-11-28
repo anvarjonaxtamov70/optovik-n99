@@ -40,3 +40,11 @@ test('studio has a full-width layout and global language controls',()=>{
  const ui=read('src/components/admin/ProductStudio.web.tsx');
  assert.match(ui,/Manrope_500Medium/);assert.match(ui,/analysis\.draft\.nomiRu/);assert.match(ui,/fileInput\.current\?\.click/);
 });
+
+test('source preview URL is created on file selection and released on reset or unmount, not in a state-setting effect',()=>{
+ const ui=read('src/components/admin/ProductStudio.web.tsx');
+ assert.match(ui,/sourceUrl\.current=URL\.createObjectURL\(file\)/);
+ assert.match(ui,/function clearSource\(\)\{if\(sourceUrl\.current\)URL\.revokeObjectURL\(sourceUrl\.current\)/);
+ assert.match(ui,/clearSource\(\);setOpen\(false\)/);
+ assert.doesNotMatch(ui,/useEffect\(\(\)=>\{if\(!source\)/);
+});
