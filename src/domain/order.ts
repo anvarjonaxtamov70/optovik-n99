@@ -70,7 +70,14 @@ export function readOrder(uid: string, id: string, v: unknown): Order | null {
   if (!isRecord(v)) return null;
   const holat = ORDER_STATUSES.includes(v.holat as OrderStatus) ? (v.holat as OrderStatus) : null;
   if (!holat) return null;
-  if(v.tolov==='payme'&&!isPaymentStatus(v.paymentStatus))return null;
+  if(v.tolov==='payme'){
+    const s=v.paymentStatus;
+    if(!isPaymentStatus(s))return null;
+    if(s==='pending'&&(holat!=='yangi'||v.zaxira===true))return null;
+    if(s==='reserved'&&(holat!=='yangi'||v.zaxira!==true))return null;
+    if(s==='paid'&&(!['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(holat)||v.zaxira!==true))return null;
+    if((s==='canceled'||s==='refunded')&&(holat!=='bekor'||v.zaxira!==false))return null;
+  }
   const items: OrderItem[] = [];
   if (isRecord(v.items)) {
     for (const [cat, group] of Object.entries(v.items)) {
