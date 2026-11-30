@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { app, auth, withTimeout } from './firebase';
 
 import {candidateBackendEnabled} from '../domain/candidateBackend';
@@ -8,7 +9,7 @@ export const usesFirestoreCandidate=candidateBackendEnabled(process.env.EXPO_PUB
 const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreCandidate;
 export const usesOrderBackend = enabled;
 // Explicit test-build gate; no Payme option in the RTDB or production app.
-export const paymeTestBuild = usesFirestoreCandidate && process.env.EXPO_PUBLIC_N99_PAYME_TEST==='enabled';
+export const paymeTestBuild = usesFirestoreCandidate && (Platform.OS==='ios'||Platform.OS==='android') && process.env.EXPO_PUBLIC_N99_PAYME_TEST==='enabled';
 const endpoint = usesFirestoreCandidate?'https://optovik-n99-firestore-candidate.anvarjonaxtamov.workers.dev':'https://optovik-n99-staging.anvarjonaxtamov.workers.dev';
 if (enabled && (process.env.EXPO_PUBLIC_N99_ENV !== 'staging' || app.options.projectId !== 'optovik-n99-staging')) {
   throw new Error('Worker backend is staging only');
