@@ -146,7 +146,11 @@ export function documentFields(path,value,payload=JSON.stringify(value)){
   if(path.startsWith('n99Orders/')&&value?.index){
     str('uid',value.index.uid);str('status',value.index.holat);int('createdAt',value.index.createdAt);int('raqam',value.index.raqam);
   }
-  if(path.startsWith('n99PaymeTransactions/'))int('providerTime',value.time);
+  if(path.startsWith('n99PaymeTransactions/')){
+    int('providerTime',value.time);
+    // Sparse index: only pending transactions are eligible for expiration.
+    if(value.state===1)int('pendingExpiry',value.time+43200000);
+  }
   if(path.startsWith('n99Categories/')){
     str('name',value.nomi);int('price',value.narxi);int('stock',value.qoldiq);
     fields.archived={booleanValue:value.archived===true};
