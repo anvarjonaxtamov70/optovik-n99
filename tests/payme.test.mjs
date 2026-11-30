@@ -153,3 +153,27 @@ test('statement uses dedicated read-only query and never silently truncates 1001
  assert.equal((await service('GetStatement',{from:start,to:start})).transactions.length,1000);
  count=1001;await code(service('GetStatement',{from:start,to:start}),-32400);
 });
+
+
+test('expiry maintenance rechecks paid state and releases expired reserve only once',async()=>{
+ const {expirePaymeTransaction}=await import('../backend/payme-service.mjs');
+ // The maintenance entrypoint must re-read current state, not trust a scan snapshot.
+ let state={id:'tx1',time:start,amount:120000,order_id:order,transaction:'tx1',create_time:start,perform_time:0,cancel_time:0,state:1,reason:null}, releases=0;
+ const atomic=async fn=>fn({getTransaction:async()=>structuredClone(state),cancelOrder:async()=>{releases++;},putTransaction:async t=>{state=t;}});
+ assert.equal(await expirePaymeTransaction(atomic,'tx1',start+PAYME_TIMEOUT_MS-1),false);
+ assert.equal(await expirePaymeTransaction(atomic,'tx1',start+PAYME_TIMEOUT_MS),true);
+ assert.equal(state.state,-1);assert.equal(state.reason,4);
+ assert.equal(await expirePaymeTransaction(atomic,'tx1',start+PAYME_TIMEOUT_MS+1),false);
+ assert.equal(releases,1);
+ state={...state,state:2,perform_time:start+1,cancel_time:0,reason:null};
+ assert.equal(await expirePaymeTransaction(atomic,'tx1',start+PAYME_TIMEOUT_MS+2),false);
+ assert.equal(state.state,2);assert.equal(releases,1);
+});
+test('CheckTransaction commits timeout cancellation and returns final state',async()=>{
+ const f=fixture();await f.service('CreateTransaction',create);
+ f.setNow(start+PAYME_TIMEOUT_MS);
+ const state=await f.service('CheckTransaction',{id:'tx1'});
+ assert.equal(state.state,-1);assert.equal(state.reason,4);assert.equal(f.snapshot().stock,1);
+ assert.deepEqual(await f.service('CheckTransaction',{id:'tx1'}),state);
+ assert.equal(f.snapshot().stock,1);
+});
