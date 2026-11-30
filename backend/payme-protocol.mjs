@@ -35,7 +35,7 @@ function validate(method,p){
  if(method==='GetStatement'&&(!int(p.from)||!int(p.to)||p.from>p.to))fail(-32600);
 }
 function reply(id,result,error){
- return new Response(JSON.stringify(error?{error,id}:{result,id}),{status:200,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+ return new Response(JSON.stringify(error?{error,id}:{result,id}),{status:200,headers:{'Content-Type':'text/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 }
 function errorReply(id,code,data=null){
  const [uz,ru,en]=messages[code]??messages[-32400];
