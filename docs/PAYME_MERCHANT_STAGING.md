@@ -1,0 +1,28 @@
+# Payme Merchant API — staging integration, phase 1
+
+Status: protocol and domain service only; NO live endpoint, payment activation, database writes, deployment or production migration. The six method names are implemented at the service level against an injected atomic store contract; the fixture is test-only and MUST NOT be deployed. No secret is required for CI.
+
+## Merchant agreement
+
+- Account: `{"order_id":"-N99abcdefghijklmnop"}` (example only).
+- Field: order_id, string, case-sensitive, existing 20-character internal order ID (not the six-digit display number).
+- Planned endpoint path: `/v1/payme/merchant` (HTTPS URL to be provided only after staging deployment and smoke check).
+- HTTP POST, Basic Authentication, JSON-RPC named parameters and integer request ID. Return HTTP 200 with result or error.
+- GET redirect uses a server-calculated integer amount in tiyin; never treat a return link as payment confirmation.
+- ChangePassword excluded per technician; fiscal details and SetFiscalData require separate agreement.
+- Official docs: https://developer.help.paycom.uz/protokol-merchant-api/ and https://developer.help.paycom.uz/metody-merchant-api/
+
+## Why no live route in phase 1
+
+Existing createOrder accepts only naqd and existing inventory reserve is coupled to admin approval. Do not turn cash orders into Payme invoices. The Firestore candidate is isolated from production and the current RTDB store remains authoritative. A direct webhook writing order status would risk double reservations, stale status, and untracked refunds.
+
+## Mandatory next implementation gates
+
+1. Introduce server-owned Payme order creation, separate fulfillment and payment status, immutable amount and fiscal snapshot. Keep cash path unchanged.
+2. Implement atomic Firestore adapter using the same order, inventory and ledger transaction. Reserve once in CreateTransaction, keep reservation on PerformTransaction, release on permitted cancellation. Enforce unique active payment, prohibit cash/admin bypass, prevent shipment before paid. Review existing runner read/write limits for 50-item carts and revise or bound safely.
+3. Persist ledger in a default-deny collection, with provider time index and complete inclusive GetStatement query (no silent truncation); update backup/restore schema and privacy projection. Check retry after uncertain commit, fail-closed errors, clock skew, exact timeout/cancellation transitions and cleanup for expired abandoned reservations. Confirm provider cancellation reason codes and retry behavior in sandbox.
+4. Add separately gated staging-only route and dedicated secrets; keep production disabled. Never deploy fixture. Review rate limits, request deadline, access log redaction and provider IP requirements with Payme. Verify public HTTPS endpoint without accepting real money, then give actual URL to technician.
+5. Set test keys through Cloudflare secrets, not GitHub/chat; confirm credentials and account field with technician. Test all six methods in Payme sandbox, parallel requests, last stock, cancellation/refund before and after fulfillment, lost response, duplicates, reconciliation, exact amounts, delivery and fiscal data.
+6. Add authenticated mobile redirect and server-verified payment status, admin visibility, two-language UI, deep-link return and real-device checks. No card details stored. Only after independent production readiness, merchant certification, owner authorization and migration plan, activate real payments.
+
+Test fixture serializes mutations and checks rollback; it does not prove actual Firestore atomicity or Payme compatibility. CI green is necessary, not sufficient. No production URLs or secrets are committed.
