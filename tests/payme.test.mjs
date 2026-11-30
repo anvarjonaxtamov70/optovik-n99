@@ -115,3 +115,41 @@ test('statement uses inclusive provider time and excludes failed transactions',a
  assert.equal(x.transactions[0].state,-1);assert.equal(x.transactions[1].account.order_id,other);
  assert.deepEqual((await f.service('GetStatement',{from:start+2,to:start+2})).transactions,[]);
 });
+
+
+test('staging webhook routes only HTTPS synthetic sandbox and refuses auth before touching Firestore',async()=>{
+ const {withPaymeRoute,paymeTestEnabled}=await import('../backend/payme-route.mjs');
+ let reads=0,delegated=0;
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_FIRESTORE_CANDIDATE:'enabled',N99_DATASET:'synthetic-only',N99_PAYME_MODE:'sandbox',N99_PAYME_LOGIN:'Paycom',N99_PAYME_TEST_KEY:'fixture-only'};
+ const app=withPaymeRoute({fetch:async()=>{delegated++;return new Response('cash');}},{clock:()=>start,runner:async()=>{
+  reads++;return async fn=>fn({get:async()=>null});
+ }});
+ assert.equal(paymeTestEnabled(env),true);
+ for(const patch of [{N99_PAYME_MODE:'disabled'},{N99_PAYME_LOGIN:''},{N99_PAYME_TEST_KEY:''},{N99_DATASET:'real'},{N99_FIRESTORE_CANDIDATE:'disabled'},{FIREBASE_PROJECT_ID:'production'}]){
+  assert.equal((await app.fetch(req('CheckPerformTransaction',check),{...env,...patch})).status,404);
+ }
+ const invalid=await app.fetch(req('CheckPerformTransaction',check,8,'Basic '+btoa('Paycom:wrong')),env);
+ assert.equal(invalid.status,200);assert.equal((await invalid.json()).error.code,-32504);assert.equal(reads,0);
+ const badAccount=await app.fetch(req('CheckPerformTransaction',{...check,account:{order_id:'invalid'}}),env);
+ assert.equal((await badAccount.json()).error.code,-31050);assert.equal(reads,0);
+ const missing=await app.fetch(req('CheckPerformTransaction',check),env);
+ assert.equal(missing.status,200);assert.equal((await missing.json()).error.code,-31050);assert.equal(reads,1);
+ const response=await app.fetch(new Request('https://example.invalid/v1/orders'),env);
+ assert.equal(await response.text(),'cash');assert.equal(delegated,1);
+ const insecure=await app.fetch(new Request('http://example.invalid/v1/payme/merchant'),env);
+ assert.equal(insecure.status,404);assert.equal(reads,1);
+});
+test('statement uses dedicated read-only query and never silently truncates 1001 records',async()=>{
+ const {firestorePaymeAtomic}=await import('../backend/payme-firestore.mjs');
+ let count=1000;
+ const run=async(fn,paths,options)=>{
+  assert.deepEqual(paths,[]);assert.deepEqual(options,{readOnly:true,paymeStatement:true});
+  return fn({query:async q=>{
+   assert.equal(q.limit,1001);
+   return Array.from({length:count},(_,i)=>({path:'n99PaymeTransactions/tx'+i,value:{id:'tx'+i,time:start,amount:120000,order_id:order,transaction:'tx'+i,create_time:start,perform_time:0,cancel_time:0,state:1,reason:null}}));
+  }});
+ };
+ const service=createPaymeService({atomic:firestorePaymeAtomic(run,{statement:true}),clock:()=>start});
+ assert.equal((await service('GetStatement',{from:start,to:start})).transactions.length,1000);
+ count=1001;await code(service('GetStatement',{from:start,to:start}),-32400);
+});
