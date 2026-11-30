@@ -293,6 +293,23 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
   const restored=await rehearseCandidate(JSON.parse(opened.bytes.toString('utf8')),{host:process.env.FIRESTORE_EMULATOR_HOST});
   assert.equal(restored.paymeTransactions,2);assert.equal(restored.verified,snapshotPaths.length);
  }finally{key.fill(0);}
+ // A fulfilled paid order must keep its original payment ledger binding after admin writes.
+ const third='-PAYMECccccccccccccc',buyer3='payme-test-third';
+ tick+=100;
+ await executeFirestoreOrder(isolated,'create',buyer3,make(third),tick,{paymeEnabled:true});
+ const thirdTx={id:'payme-emulator-fulfill',time:tick,amount:120000,account:{order_id:third}};
+ await service('CreateTransaction',thirdTx);
+ await service('PerformTransaction',{id:thirdTx.id});
+ tick++;
+ await executeFirestoreOrder(isolated,'change',actor,{id:third,uid:buyer3,expected:'tasdiqlandi',next:'tayyor'},tick);
+ assert.equal((await get(third)).paymeTransaction,thirdTx.id);
+ assert.equal((await get(third)).order.paymentStatus,'paid');
+ const after=await customerCall('status',{id:third},buyer3);
+ assert.equal(after.status,200);
+ assert.equal((await after.json()).paymentStatus,'paid');
+ await assert.rejects(service('CancelTransaction',{id:thirdTx.id,reason:1}),{code:-31007});
+ assert.equal(await stock(),0);
+
 
 
 
