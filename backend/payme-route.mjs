@@ -13,7 +13,7 @@ export function withPaymeRoute(api,{runner,clock=Date.now}){
   if(!paymeTestEnabled(env)||url.protocol!=='https:')return new Response('Not found',{status:404,headers:{'Cache-Control':'no-store'}});
   const deadline=clock()+24000;
   const handler=createPaymeHandler({
-   username:env.N99_PAYME_LOGIN,key:env.N99_PAYME_TEST_KEY,enabled:true,
+   username:env.N99_PAYME_LOGIN,key:env.N99_PAYME_TEST_KEY,enabled:true,receiptsEnabled:env.N99_PAYME_RECEIPTS==='enabled',
    service:async(method,params)=>{
     // Auth/validation completed before accessToken or Firestore is touched.
     const run=await runner(env,deadline);
