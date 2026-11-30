@@ -35,7 +35,9 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
     if(detail?.error?.status==='ABORTED')throw Object.assign(new Error('transaction-conflict'),{status:409,phase});
     throw Object.assign(new Error(message),{status:503,phase});
   };
-  return async (task,{readOnly=false}={})=>{
+  return async (task,{readOnly=false,paymeStatement=false}={})=>{
+    if(paymeStatement&&!readOnly)fail('read-only-transaction');
+    const readBudget=paymeStatement?1002:56;
     for(let attempt=0;attempt<4;attempt++){
       let transaction,committing=false;
       try{
@@ -51,7 +53,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
           if(writes.size)fail('read-after-write');
           if(!Array.isArray(paths)||!paths.length||paths.length>56||new Set(paths).size!==paths.length)fail('invalid-read-batch');
           reads+=paths.length;
-          if(reads>56)fail('read-limit');
+          if(reads>readBudget)fail('read-limit');
           const names=paths.map(path=>{documentPath(path);return name(path);});
           const requested=new Set(names),results=new Map();
           const res=await request(BASE+':batchGet',{documents:names,transaction});
@@ -77,7 +79,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
           query:async (structuredQuery)=>{
             if(writes.size)fail('read-after-write');
             const limit=structuredQuery?.limit;
-            if(!Number.isSafeInteger(limit)||limit<1||reads+limit>56)fail('read-limit');
+            if(!Number.isSafeInteger(limit)||limit<1||reads+limit>readBudget)fail('read-limit');
             reads+=limit;
             const res=await request(BASE+':runQuery',{structuredQuery,transaction});
             await check(res,'fs_query','query-read');
