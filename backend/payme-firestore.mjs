@@ -2,6 +2,7 @@
 import {paths} from './firestore-orders.mjs';
 import {PaymeError,validOrderId} from './payme-protocol.mjs';
 import {sumToTiyin} from './payme-service.mjs';
+import {validateFiscalDetail} from './payme-fiscal.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const int=(v,min=0,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const fail=(code=-32400)=>{throw new PaymeError(code);};
@@ -39,7 +40,7 @@ function status(entry,paymentStatus,holat,now,reserved){
  const o=entry.order;
  return {...entry,order:{...o,paymentStatus,holat,zaxira:reserved,updatedAt:now,tarix:{...o.tarix,...(holat!==o.holat?{[holat]:now}:{})}},index:{...entry.index,holat}};
 }
-export function firestorePaymeAtomic(run,{statement=false}={}){
+export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}={}){
  if(typeof run!=='function')throw new TypeError('transaction runner required');
  return fn=>run(async tx=>{
   const entries=new Map(),products=new Map();
@@ -75,7 +76,9 @@ export function firestorePaymeAtomic(run,{statement=false}={}){
     const {rows,values}=await inventory(id,p.o);
     // Availability check only; reserve rechecks in the same transaction.
     const available=rows.every((r,i)=>rec(values[i])&&int(values[i].qoldiq,r.qty,1000000)&&(values[i].archived===undefined||values[i].archived===false));
-    return {amount:sumToTiyin(p.o.jami),payable:available};
+    let detail;
+    if(p.e.paymeFiscalDetail!==undefined||fiscalRequired){try{detail=validateFiscalDetail(p.o,p.e.paymeFiscalDetail);}catch{fail();}}
+    return {amount:sumToTiyin(p.o.jami),payable:available,...(detail?{detail}:{})};
    },
    reserveOrder:async(id,tid,amount,now)=>{
     const p=await payable(id);if(!p)fail(-31008);
