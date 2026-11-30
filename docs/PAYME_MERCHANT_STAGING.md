@@ -48,3 +48,22 @@ The staging candidate Worker now dispatches POST /v1/payme/merchant separately f
 - Tests added: disabled/production/missing-secret route denial, authentication before DB, statement sentinel, backup ledger export and tamper checks, HTTP route backed by actual local Firestore emulator.
 - Before enabling sandbox: review green CI on final commit, take encrypted staging backup, confirm login, test key and account field, deploy reviewed code to candidate only (not RTDB/production), validate actual HTTPS URL, seed synthetic orders using authenticated checkout; never send keys in chat. Disable sandbox if any test fails.
 - Remaining release blockers: scheduled expiry recovery and monitoring, production reconciliation capacity, real encrypted backup and restore with Payme records, fiscal details, mobile redirect/status, admin payment UI, actual Payme sandbox acceptance, and production migration/authorization. Paid cancellation remains blocked once fulfillment starts pending agreement with Payme.
+
+
+## Phase 4 — expiry recovery and operator handoff (pending CI)
+
+- Payme specifies 43,200,000 ms from provider transaction creation, state -1 and reason 4. CheckTransaction now performs the same atomic expiry transition as Create/Perform. Internal maintenance rereads the ledger in a write transaction before releasing stock; paid/canceled rows are unchanged.
+- New sparse pendingExpiry field is derived only for state=1 and removed on terminal transition. Sweep selects up to 8 expired reservations per invocation; each uses a separate transaction and failures are counted without logging identifiers. Cron handler requires all sandbox gates plus N99_PAYME_EXPIRY=enabled. No cron trigger is configured and the flag defaults to disabled. Do not turn on without CI, quota review and a backup.
+- On a NEW sandbox with no prior Payme transactions the index is populated automatically. If any prior experimental ledger exists, stop and review/backfill pendingExpiry and export metadata under an approved migration; do not silently enable the sweep with missing indexed rows. Alert on failed sweeps and sustained backlog (a persistently corrupt oldest batch may need manual investigation); never fix inventory by blind edits.
+- Added unit checks for timeout and paid-state recheck plus real emulator coverage of exact expiry boundary, one-time release and repeat sweep.
+
+### Operator handoff: endpoint registration before credentials
+
+1. Confirm latest PR head passes all CI, preserve current candidate settings/secrets, and obtain encrypted staging backup in private storage. Verify synthetic-only database and default-deny rules. Never replace RTDB Worker.
+2. In authorized local checkout, use the reviewed PR branch and from repository root run a **dry run only**: `npx wrangler deploy --config backend/wrangler.candidate.jsonc --dry-run`. Verify the target is optovik-n99-firestore-candidate. Do not use --force or a production config. Dry run does not register an endpoint.
+3. Operator reviews actual candidate variables and deploys the reviewed bundle to the existing candidate Worker with existing candidate settings preserved, Payme mode and expiry disabled. Do not overwrite existing secrets or reset unrelated candidate variables. Capture the actual HTTPS workers.dev URL from Cloudflare dashboard/deploy output and verify root identity; POST /v1/payme/merchant returns 404 while disabled. This is the intended fail-closed state, not a passing Payme integration test.
+4. Give technician the verified host + /v1/payme/merchant and account field order_id (string, 20-character internal ID). Ask specifically for sandbox login and test key. If technician requires an already authenticated endpoint before opening a sandbox, agree the provisioning sequence with them; do not use a public dummy key.
+5. In Cloudflare candidate secret settings insert N99_PAYME_TEST_KEY privately; configure confirmed N99_PAYME_LOGIN and N99_PAYME_MODE=sandbox only after review. Verify authenticated sandbox methods and synthetic orders. Never paste the key into a PR, support chat, logs or command arguments. No production key. Enable an explicitly configured 15-minute cron only after sandbox acceptance, quota review and expiry tests. No live cron or deploy executed by this change.
+6. Production remains blocked on complete fiscal metadata, mobile/admin UI, sandbox acceptance, capacity/reconciliation, actual backup restore and owner approval.
+
+Source: https://developer.help.paycom.uz/metody-merchant-api/createtransaction/
