@@ -62,7 +62,7 @@ export function createPaymeService({atomic,clock=Date.now}){
    if(method==='CheckPerformTransaction'){
     const o=await tx.getInvoice(p.account.order_id);
     checkInvoice(o,p);
-    return {result:{allow:true}};
+    return {result:{allow:true,...(o.detail?{detail:o.detail}:{})}};
    }
    const previous=await tx.getTransaction(p.id);
    const existing=previous===null?null:assertRecord(previous,p.id);
