@@ -1,7 +1,7 @@
 // Merchant transaction lifecycle. Requires one durable atomic store shared with inventory.
 // Store contract: atomic(fn) commits only on success; tx reads and mutations MUST be in
 // the same transaction. reserve/pay/cancel perform real order & inventory mutations,
-// not a second financial authority. No live adapter is connected in this phase.
+// not a second financial authority. Staging adapter shares order and stock writes.
 import {PaymeError,validOrderId} from './payme-protocol.mjs';
 export const PAYME_TIMEOUT_MS=43200000;
 const fail=(code,data)=>{throw new PaymeError(code,data);};
@@ -31,6 +31,17 @@ async function expire(tx,t,now){
  await tx.cancelOrder(t.order_id,t.id,{paid:false,reason:4,now});
  const next={...t,state:-1,cancel_time:now,reason:4};
  await tx.putTransaction(next);return next;
+}
+// Internal maintenance only; never exposed as a Merchant RPC method.
+export async function expirePaymeTransaction(atomic,id,now){
+ if(typeof atomic!=='function'||typeof id!=='string'||!integer(now)||now===0)fail(-32400);
+ return atomic(async tx=>{
+  const raw=await tx.getTransaction(id);
+  if(raw===null)fail(-31003);
+  const t=assertRecord(raw,id);
+  if(t.state!==1||now-t.time<PAYME_TIMEOUT_MS)return false;
+  await expire(tx,t,now);return true;
+ });
 }
 export function createPaymeService({atomic,clock=Date.now}){
  if(typeof atomic!=='function')throw new TypeError('atomic store required');
@@ -73,7 +84,7 @@ export function createPaymeService({atomic,clock=Date.now}){
     return {result:created(t)};
    }
    if(!existing)fail(-31003);
-   if(method==='CheckTransaction')return {result:view(existing)};
+   if(method==='CheckTransaction')return {result:view(await expire(tx,existing,now))};
    if(method==='PerformTransaction'){
     if(existing.state===2)return {result:performed(existing)};
     if(existing.state!==1)fail(-31008);
