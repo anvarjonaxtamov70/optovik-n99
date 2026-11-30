@@ -108,7 +108,7 @@ test('transaction identity mismatch and missing transaction cannot change stock'
 });
 test('statement uses inclusive provider time and excludes failed transactions',async()=>{
  const f=fixture();await f.service('CreateTransaction',create);f.setNow(start+1);
- await code(f.service('CreateTransaction',{...create,id:'failed',amount:5}),-31008);
+ await code(f.service('CreateTransaction',{...create,id:'failed',amount:5}),-31050);
  await f.service('CancelTransaction',{id:'tx1',reason:1});
  await f.service('CreateTransaction',{...create,id:'tx2',time:start+1,account:{order_id:other}});
  const x=await f.service('GetStatement',{from:start,to:start+1});assert.deepEqual(x.transactions.map(t=>t.id),['tx1','tx2']);
