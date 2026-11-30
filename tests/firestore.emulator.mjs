@@ -206,6 +206,18 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  await executeFirestoreOrder(isolated,'create',buyer2,make(b),time,{paymeEnabled:true});
  assert.equal((await get(a)).order.paymentStatus,'pending');
  assert.equal(await stock(),1);
+ const checkoutApi=createFirestoreApi({enabled:()=>true,paymeEnabled:env=>env.enabled===true,authenticate:async request=>request.headers.get('Authorization'),runner:async()=>isolated,clock:()=>time});
+ const checkoutEnv={enabled:true,N99_PAYME_MERCHANT_ID:'1234567890abcdef12345678'};
+ const customerCall=(path,body,user=buyer,env=checkoutEnv)=>checkoutApi.fetch(new Request('https://example.test/v1/payme/'+path,{method:'POST',headers:{Authorization:user,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ const urlResponse=await customerCall('checkout',{id:a});
+ assert.equal(urlResponse.status,200);
+ const paymentLink=await urlResponse.json();
+ assert.equal(new URL(paymentLink.checkoutUrl).origin,'https://test.paycom.uz');
+ assert.equal(paymentLink.amount,120000);
+ assert.equal((await customerCall('checkout',{id:a},buyer2)).status,404);
+ assert.equal((await customerCall('checkout',{id:a,amount:1})).status,400);
+ assert.equal((await customerCall('checkout',{id:a},buyer,{enabled:false})).status,409);
+
  await assert.rejects(executeFirestoreOrder(isolated,'change',actor,{id:a,uid:buyer,expected:'yangi',next:'tasdiqlandi'},time),/payment-transition-blocked/);
  let tick=time;
  const service=createPaymeService({atomic:firestorePaymeAtomic(isolated),clock:()=>tick});
@@ -224,6 +236,11 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  const paid=await service('PerformTransaction',{id:p.id});
  assert.equal(paid.state,2);assert.deepEqual(await service('PerformTransaction',{id:p.id}),paid);
  assert.equal((await get(winner)).order.paymentStatus,'paid');assert.equal(await stock(),0);
+ const paidStatus=await customerCall('status',{id:winner},owner);
+ assert.equal(paidStatus.status,200);
+ assert.deepEqual(await paidStatus.json(),{id:winner,paymentStatus:'paid',amount:120000,currency:'UZS'});
+ assert.equal((await customerCall('checkout',{id:winner},owner)).status,409);
+
  await assert.rejects(executeFirestoreOrder(isolated,'change',actor,{id:winner,uid:owner,expected:'tasdiqlandi',next:'bekor'},tick),/payment-transition-blocked/);
  tick++;
  const refunded=await service('CancelTransaction',{id:p.id,reason:1});
@@ -261,6 +278,22 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  assert.deepEqual(await sweep(),{scanned:0,expired:0,unchanged:0,failed:0});
  await assert.rejects(service('PerformTransaction',{id:abandoned.id}),{code:-31008});
  assert.equal(await stock(),1);
+ // Restore an encrypted, self-contained financial snapshot to a new local namespace.
+ const {makeCandidateBackup}=await import('../scripts/firestore-backup-format.mjs');
+ const {sealBackup,openBackup}=await import('../scripts/backup-crypto.mjs');
+ const {rehearseCandidate}=await import('../scripts/firestore-backup-rehearse.mjs');
+ const {randomBytes}=await import('node:crypto');
+ const snapshotPaths=[paths.dataset,paths.settings,paths.banners,product,paths.order(a),paths.order(b),'n99PaymeTransactions/'+p.id,'n99PaymeTransactions/'+abandoned.id];
+ const values=await run(tx=>tx.getAll(snapshotPaths));
+ const docs=new Map(snapshotPaths.map((path,i)=>[path,values[i]]));
+ const snapshot=makeCandidateBackup(docs);
+ const key=randomBytes(32);
+ try{
+  const opened=openBackup(sealBackup(Buffer.from(JSON.stringify(snapshot)),key),key);
+  const restored=await rehearseCandidate(JSON.parse(opened.bytes.toString('utf8')),{host:process.env.FIRESTORE_EMULATOR_HOST});
+  assert.equal(restored.paymeTransactions,2);assert.equal(restored.verified,snapshotPaths.length);
+ }finally{key.fill(0);}
+
 
 
 });
