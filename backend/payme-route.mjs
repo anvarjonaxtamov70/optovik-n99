@@ -17,7 +17,7 @@ export function withPaymeRoute(api,{runner,clock=Date.now}){
    service:async(method,params)=>{
     // Auth/validation completed before accessToken or Firestore is touched.
     const run=await runner(env,deadline);
-    const service=createPaymeService({atomic:firestorePaymeAtomic(run,{statement:method==='GetStatement'}),clock});
+    const service=createPaymeService({atomic:firestorePaymeAtomic(run,{statement:method==='GetStatement',fiscalRequired:env.N99_PAYME_FISCAL==='enabled'}),clock});
     return service(method,params);
    }
   });
