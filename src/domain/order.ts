@@ -6,6 +6,11 @@ export const ORDER_STATUSES: OrderStatus[] = ['yangi', 'tasdiqlandi', 'yolda', '
 
 export type OrderItem = { id: string; nomi: string; narxi: number; soni: number; eskiNarx?: number };
 
+export type PaymentMethod = 'naqd' | 'payme';
+export const PAYMENT_STATES = ['pending','reserved','paid','canceled','refunded'] as const;
+export type PaymentStatus = (typeof PAYMENT_STATES)[number];
+export function isPaymentStatus(v:unknown):v is PaymentStatus {return PAYMENT_STATES.includes(v as PaymentStatus);}
+
 export type Order = {
   id: string;
   uid: string;
@@ -17,7 +22,8 @@ export type Order = {
   mijoz: { ism: string; telefon: string };
   /** `lat`/`lng` — mijoz xaritada belgilagan nuqta (bo'lmasligi ham mumkin: eski buyurtmalar, xaritasiz telefon). */
   yetkazish: { turi: DeliveryKind; manzil?: string; moljal?: string; lat?: number; lng?: number };
-  tolov: 'naqd';
+  tolov: PaymentMethod;
+  paymentStatus?: PaymentStatus;
   izoh?: string;
   items: OrderItem[];
   summa: number;
@@ -38,7 +44,8 @@ export function statusFlow(kind: DeliveryKind): OrderStatus[] {
   return kind === 'kuryer' ? ['yangi', 'tasdiqlandi', 'yolda', 'yetkazildi'] : ['yangi', 'tasdiqlandi', 'tayyor', 'yetkazildi'];
 }
 
-export function nextStatus(o: Pick<Order, 'holat' | 'yetkazish'>): OrderStatus | null {
+export function nextStatus(o: Pick<Order, 'holat' | 'yetkazish'> & Partial<Pick<Order,'tolov'|'paymentStatus'>>): OrderStatus | null {
+  if (o.tolov==='payme' && o.paymentStatus!=='paid') return null;
   if (o.holat === 'bekor' || o.holat === 'yetkazildi') return null;
   const flow = statusFlow(o.yetkazish.turi);
   const i = flow.indexOf(o.holat);
@@ -49,8 +56,8 @@ export function isActive(s: OrderStatus): boolean {
   return s !== 'bekor' && s !== 'yetkazildi';
 }
 
-export function canCustomerCancel(o: Pick<Order, 'holat'>): boolean {
-  return o.holat === 'yangi';
+export function canCustomerCancel(o: Pick<Order, 'holat'> & Partial<Pick<Order,'tolov'>>): boolean {
+  return o.tolov!=='payme' && o.holat === 'yangi';
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -63,6 +70,7 @@ export function readOrder(uid: string, id: string, v: unknown): Order | null {
   if (!isRecord(v)) return null;
   const holat = ORDER_STATUSES.includes(v.holat as OrderStatus) ? (v.holat as OrderStatus) : null;
   if (!holat) return null;
+  if(v.tolov==='payme'&&!isPaymentStatus(v.paymentStatus))return null;
   const items: OrderItem[] = [];
   if (isRecord(v.items)) {
     for (const [cat, group] of Object.entries(v.items)) {
@@ -84,7 +92,7 @@ export function readOrder(uid: string, id: string, v: unknown): Order | null {
       turi: y.turi === 'kuryer' ? 'kuryer' : 'olib', manzil: text(y.manzil) || undefined, moljal: text(y.moljal) || undefined,
       ...(isValidLatLng(y) ? { lat: y.lat as number, lng: y.lng as number } : {}),
     },
-    tolov: 'naqd', izoh: text(v.izoh) || undefined, items,
+    tolov: v.tolov==='payme'?'payme':'naqd', ...(v.tolov==='payme'&&isPaymentStatus(v.paymentStatus)?{paymentStatus:v.paymentStatus}:{}), izoh: text(v.izoh) || undefined, items,
     summa: num(v.summa), yetkazishNarxi: num(v.yetkazishNarxi), jami: num(v.jami), soni: num(v.soni),
     zaxira: v.zaxira === true, adminIzoh: text(v.adminIzoh) || undefined,
   };
@@ -148,7 +156,7 @@ export function validateCheckout(form: CheckoutForm): Partial<Record<keyof Check
  */
 export function buildOrderWrite(args: {
   uid: string; orderId: string; raqam: number; lines: CartLine[]; summary: CartSummary; form: CheckoutForm;
-  lang: 'uz' | 'ru'; platform: string; ts: object;
+  lang: 'uz' | 'ru'; platform: string; ts: object; payment?: PaymentMethod;
 }) {
   const { uid, orderId, raqam, lines, summary, form, ts } = args;
   if (Object.keys(validateCheckout(form)).length || (form.turi !== 'olib' && form.turi !== 'kuryer')) throw new Error('Invalid checkout form');
@@ -181,7 +189,7 @@ export function buildOrderWrite(args: {
   const order = {
     raqam, createdAt: ts, updatedAt: ts, holat: 'yangi', tarix: { yangi: ts },
     mijoz: { ism: form.ism.trim(), telefon: form.telefon },
-    yetkazish, tolov: 'naqd', ...(form.izoh.trim() ? { izoh: form.izoh.trim().slice(0, 500) } : {}),
+    yetkazish, tolov: args.payment ?? 'naqd', ...(form.izoh.trim() ? { izoh: form.izoh.trim().slice(0, 500) } : {}),
     items, summa, yetkazishNarxi: summary.delivery, jami: summa + summary.delivery, soni,
     til: args.lang, platforma: args.platform,
   };
