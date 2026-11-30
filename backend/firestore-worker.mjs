@@ -4,10 +4,20 @@ import {firestoreRunner} from './firestore-rest.mjs';
 import {syntheticDatasetRunner} from './firestore-isolation.mjs';
 import {createFirestoreApi} from './firestore-api.mjs';
 import {withPaymeRoute,paymeTestEnabled} from './payme-route.mjs';
+import {sweepPaymeReservations} from './payme-expiry.mjs';
 // Operator selected Eskiz SMS. Telegram modules remain offline reference code.
 const runner=async(env,deadline,onTiming)=>syntheticDatasetRunner(firestoreRunner({token:await accessToken(env,deadline,'firestore'),deadline,onTiming}));
 const api=createFirestoreApi({
  enabled:env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_DATASET==='synthetic-only',
  authenticate:identity,runner,paymeEnabled:paymeTestEnabled,
 });
-export default withPaymeRoute(api,{runner});
+const http=withPaymeRoute(api,{runner});
+export default {
+ fetch:http.fetch,
+ async scheduled(_event,env){
+  if(!paymeTestEnabled(env)||env.N99_PAYME_EXPIRY!=='enabled')return;
+  const result=await sweepPaymeReservations({runner:deadline=>runner(env,deadline)});
+  console.info('payme-expiry',JSON.stringify(result));
+  if(result.failed)throw new Error('Payme expiry sweep incomplete');
+ }
+};
