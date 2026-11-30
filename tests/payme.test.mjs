@@ -177,3 +177,34 @@ test('CheckTransaction commits timeout cancellation and returns final state',asy
  assert.deepEqual(await f.service('CheckTransaction',{id:'tx1'}),state);
  assert.equal(f.snapshot().stock,1);
 });
+
+
+test('customer checkout uses exact server amount, sandbox host and no caller-supplied URL',async()=>{
+ const {readPaymeCheckout,sandboxCheckoutLink}=await import('../backend/payme-checkout.mjs');
+ const merchantId='1234567890abcdef12345678';
+ const entry={index:{uid:'owner',jami:1200,holat:'yangi'},order:{tolov:'payme',jami:1200,holat:'yangi',paymentStatus:'pending',til:'uz'}};
+ let reads=0;
+ const run=async(fn,paths)=>{assert.deepEqual(paths,['n99Orders/'+order]);reads++;return fn({get:async()=>structuredClone(entry)},[structuredClone(entry)]);};
+ const data=await readPaymeCheckout(run,'owner',{id:order},{link:true,merchantId});
+ const url=new URL(data.checkoutUrl);
+ assert.equal(url.origin,'https://test.paycom.uz');
+ assert.equal(atob(url.pathname.slice(1)),'m='+merchantId+';ac.order_id='+order+';a=120000;l=uz');
+ assert.equal(data.amount,120000);
+ assert.equal(data.paymentStatus,'pending');
+ await assert.rejects(readPaymeCheckout(run,'stranger',{id:order},{link:true,merchantId}),{status:404});
+ await assert.rejects(readPaymeCheckout(run,'owner',{id:order,amount:1},{link:true,merchantId}),{status:400});
+ await assert.rejects(readPaymeCheckout(run,'owner',{id:order,callback:'https://evil.example'},{link:true,merchantId}),{status:400});
+ await assert.rejects(readPaymeCheckout(run,'owner',{id:order},{link:true,merchantId:'bad;id'}),{status:409});
+ assert.equal(reads,2);
+ assert.throws(()=>sandboxCheckoutLink({merchantId,id:order,amount:1.5,lang:'uz'}));
+});
+test('customer status checks ledger and never issues another link for paid order',async()=>{
+ const {readPaymeCheckout}=await import('../backend/payme-checkout.mjs');
+ const entry={index:{uid:'owner',jami:1200,holat:'tasdiqlandi'},order:{tolov:'payme',jami:1200,holat:'tasdiqlandi',paymentStatus:'paid',zaxira:true,til:'ru'},paymeTransaction:'tx1'};
+ const t={id:'tx1',order_id:order,amount:120000,state:2};
+ const run=async fn=>fn({get:async path=>path==='n99PaymeTransactions/tx1'?t:entry},[entry]);
+ assert.deepEqual(await readPaymeCheckout(run,'owner',{id:order}),{id:order,paymentStatus:'paid',amount:120000,currency:'UZS'});
+ await assert.rejects(readPaymeCheckout(run,'owner',{id:order},{link:true,merchantId:'1234567890abcdef12345678'}),{status:409});
+ t.amount=1;
+ await assert.rejects(readPaymeCheckout(run,'owner',{id:order}),{status:503});
+});
