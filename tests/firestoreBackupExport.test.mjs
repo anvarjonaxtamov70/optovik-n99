@@ -35,3 +35,30 @@ test('unknown root or unexpected fields fail closed',async()=>{
   await assert.rejects(exportCandidate({token:'synthetic',fetcher:f.fetcher,clock:()=>now}));
  }
 });
+
+
+test('Payme ledger is exported and linked to the order; missing or inconsistent payment fails backup',async()=>{
+ const f=fixture();
+ const id='-PAYMEBACKUPAAAAAAAA',tid='backup-payment-1',uid='synthetic-payme';
+ const productPath='n99Categories/payme-test/products/part';
+ f.docs.set(productPath,{nomi:'Synthetic',narxi:1200,qoldiq:1,revision:2});
+ const order={raqam:123456,createdAt:now-60000,updatedAt:now-10000,holat:'yangi',tarix:{yangi:now-60000},tolov:'payme',paymentStatus:'reserved',zaxira:true,items:{'payme-test':{part:{nomi:'Synthetic',narxi:1200,soni:1}}},summa:1200,soni:1,yetkazishNarxi:0,jami:1200};
+ const index={uid,holat:'yangi',raqam:order.raqam,createdAt:order.createdAt,jami:1200,soni:1};
+ const orderPath='n99Orders/'+id,ledgerPath='n99PaymeTransactions/'+tid;
+ const ledger={id:tid,transaction:tid,order_id:id,amount:120000,time:now-10001,create_time:now-10000,perform_time:0,cancel_time:0,state:1,reason:null};
+ f.docs.set(orderPath,{order,index,paymeTransaction:tid});
+ f.docs.set(ledgerPath,ledger);
+ const out=await exportCandidate({token:'synthetic',fetcher:f.fetcher,clock:()=>now});
+ assert.equal(verifyCandidateBackup(out).paymeTransactions,1);
+ assert.equal(verifyCandidateBackup(out).paymeOrders,1);
+ assert.deepEqual(out.documents.find(d=>d.path===ledgerPath).value,ledger);
+ assert.equal(f.calls.some(c=>c.b.structuredQuery?.from[0].collectionId==='n99PaymeTransactions'),true);
+ for(const mutate of [
+  s=>{s.documents=s.documents.filter(d=>d.path!==ledgerPath);},
+  s=>{s.documents=s.documents.filter(d=>d.path!==orderPath);},
+  s=>{s.documents.find(d=>d.path===ledgerPath).value.amount++;},
+  s=>{s.documents.find(d=>d.path===orderPath).value.order.paymentStatus='paid';},
+  s=>{s.documents.find(d=>d.path===orderPath).value.order.zaxira=false;},
+  s=>{s.documents.find(d=>d.path===ledgerPath).value.reason=4;}
+ ]){const bad=structuredClone(out);mutate(bad);assert.throws(()=>verifyCandidateBackup(bad));}
+});

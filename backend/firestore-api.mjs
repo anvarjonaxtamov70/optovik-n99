@@ -8,14 +8,15 @@ const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
 import {readShop,saveShop,readRole,readProfile,saveProfile,readQuote} from './firestore-aux.mjs';
 import {listBanners,mutateBanner} from './firestore-isolation.mjs';
-const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
+import {readPaymeCheckout} from './payme-checkout.mjs';
+const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner','/v1/payme/checkout','/v1/payme/status']);
 // Fixed routes, never let the client select transaction semantics.
-const readRoutes=new Set(['/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/shop/get','/v1/account/role','/v1/profile/get','/v1/quote','/v1/banners/list','/v1/admin/banners/list']);
+const readRoutes=new Set(['/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/shop/get','/v1/account/role','/v1/profile/get','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/payme/checkout','/v1/payme/status']);
 const diagnosticPhases=new Set(['auth','runner','firestore','fs_begin','fs_read','fs_query','fs_commit','fs_rollback']);
-const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit']);
+const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid']);
 const headers={'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-candidate','Access-Control-Expose-Headers':'X-N99-Backend, Server-Timing'};
 const json=(value,status=200,timing)=>Response.json(value,{status,headers:timing?{...headers,'Server-Timing':timing}:headers});
-export function createFirestoreApi({authenticate,runner,enabled,clock=Date.now}){
+export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now}){
   return {async fetch(request,env){
     const path=new URL(request.url).pathname;
     if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'staging',backend:'firestore-candidate',enabled:enabled(env)===true});
@@ -32,6 +33,7 @@ export function createFirestoreApi({authenticate,runner,enabled,clock=Date.now})
       if(typeof uid!=='string'||!uid)fail('unauthenticated',401);
       paths.admin(uid);
       if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type')??''))fail('invalid-request',415);
+      if(path==='/v1/payme/checkout'&&paymeEnabled(env)!==true)fail('payment-disabled',409);
       const b=await boundedJson(request,32768);
       if(!rec(b))fail('invalid-request');
       remainingBudget(deadline,24000,clock());
@@ -41,7 +43,9 @@ export function createFirestoreApi({authenticate,runner,enabled,clock=Date.now})
       const now=clock();
       let value;
       switch(path){
-        case '/v1/orders':value=await executeFirestoreOrder(run,'create',uid,b,now);break;
+        case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true});break;
+        case '/v1/payme/status':value=await readPaymeCheckout(run,uid,b);break;
+        case '/v1/orders':value=await executeFirestoreOrder(run,'create',uid,b,now,{paymeEnabled:paymeEnabled(env)===true,fiscalRequired:fiscalRequired(env)===true});break;
         case '/v1/transition':value=await executeFirestoreOrder(run,'change',uid,b,now);break;
         case '/v1/abandon':value=await executeFirestoreOrder(run,'abandon',uid,b,now);break;
         case '/v1/catalog/list':value=await listFirestoreProducts(run,{limit:b.limit,cursor:b.cursor,includeContent:b.includeContent===true});break;

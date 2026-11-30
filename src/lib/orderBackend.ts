@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { app, auth, withTimeout } from './firebase';
 
 import {candidateBackendEnabled} from '../domain/candidateBackend';
@@ -7,6 +8,8 @@ import {safeCandidateError} from '../domain/candidateError';
 export const usesFirestoreCandidate=candidateBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,process.env.EXPO_PUBLIC_N99_ENV,app.options.projectId,process.env.EXPO_PUBLIC_FIREBASE_EMULATOR_HOST);
 const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreCandidate;
 export const usesOrderBackend = enabled;
+// Explicit test-build gate; no Payme option in the RTDB or production app.
+export const paymeTestBuild = usesFirestoreCandidate && (Platform.OS==='ios'||Platform.OS==='android') && process.env.EXPO_PUBLIC_N99_PAYME_TEST==='enabled';
 const endpoint = usesFirestoreCandidate?'https://optovik-n99-firestore-candidate.anvarjonaxtamov.workers.dev':'https://optovik-n99-staging.anvarjonaxtamov.workers.dev';
 if (enabled && (process.env.EXPO_PUBLIC_N99_ENV !== 'staging' || app.options.projectId !== 'optovik-n99-staging')) {
   throw new Error('Worker backend is staging only');
@@ -20,7 +23,7 @@ export async function abandonOrderBackend(body: {id:string;raqam:number},uid:str
   return (result as {outcome:'exists'|'abandoned'}).outcome;
 }
 
-export type CandidateRoute='/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner';
+export type CandidateRoute='/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner';
 export async function candidateRequest<T>(path:CandidateRoute,body:unknown,uid:string):Promise<T>{
  if(!usesFirestoreCandidate)throw new Error('Candidate disabled');
  return await requestBackend(path,body,uid) as T;

@@ -8,6 +8,10 @@
     "FIREBASE_DATABASE_URL": "https://optovik-n99-staging-default-rtdb.europe-west1.firebasedatabase.app",
     "N99_FIRESTORE_CANDIDATE": "disabled",
     "N99_DATASET": "synthetic-only",
-    "N99_SMS_ENABLED": "disabled"
+    "N99_SMS_ENABLED": "disabled",
+    "N99_PAYME_MODE": "disabled",
+    "N99_PAYME_EXPIRY": "disabled",
+    "N99_PAYME_FISCAL": "disabled",
+    "N99_PAYME_RECEIPTS": "disabled"
   }
 }

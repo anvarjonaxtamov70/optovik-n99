@@ -5,7 +5,7 @@ import { AppState, Platform } from 'react-native';
 
 import { MAX_LINES, validId, type CartLine, type CartSummary } from '../domain/cart';
 import {
-  buildOrderWrite, readOrder, readOrderIndex, isActive, nextStatus, assertFulfillableOrder, planStockChanges, readStockSnapshot, type CheckoutForm, type Order, type OrderIndex, type OrderStatus,
+  buildOrderWrite, readOrder, readOrderIndex, isActive, nextStatus, assertFulfillableOrder, planStockChanges, readStockSnapshot, type CheckoutForm, type PaymentMethod, type Order, type OrderIndex, type OrderStatus,
 } from '../domain/order';
 import { auth, classifyError, db, readServerJson, writeServerJson, withTimeout } from '../lib/firebase';
 import { readLocalStrict, saveLocal } from '../lib/storage';
@@ -16,7 +16,7 @@ import { useStore } from '../lib/store';
 import { parsePendingOrder, recoverConfirmedPending, checkoutIntent, canRetryPending } from '../domain/pendingOrder';
 import { checkoutQuote, assertQuoteMatches, readQuoteProduct } from '../domain/checkoutQuote';
 import { readSettings } from '../domain/content';
-import { candidateRequest, usesFirestoreCandidate, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
+import { candidateRequest, usesFirestoreCandidate, paymeTestBuild, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
 
 import { CANDIDATE_LIST_REFRESH_MS,CANDIDATE_DETAIL_REFRESH_MS } from '../domain/candidateBackend';
 import { candidateOrder, candidateCustomerOrders, candidateAdminOrders, candidateAck } from '../lib/candidateData';
@@ -81,18 +81,19 @@ export async function closePendingAttempt():Promise<'idle'|'exists'|'abandoned'>
   }
 }
 
-export async function placeOrder(lines: CartLine[], summary: CartSummary, form: CheckoutForm, lang: 'uz' | 'ru') {
+export async function placeOrder(lines: CartLine[], summary: CartSummary, form: CheckoutForm, lang: 'uz' | 'ru', payment: PaymentMethod='naqd') {
+  if(payment==='payme'&&!paymeTestBuild)throw new PlaceOrderError('rules');
   if (placingOrder) throw new PlaceOrderError('rate');
   placingOrder = true;
   try {
-    return await placeOrderInternal(lines, summary, form, lang);
+    return await placeOrderInternal(lines, summary, form, lang, payment);
   } finally {
     placingOrder = false;
     for (const notify of recoveryListeners) notify();
   }
 }
 
-async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form: CheckoutForm, lang: 'uz' | 'ru') {
+async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form: CheckoutForm, lang: 'uz' | 'ru', payment: PaymentMethod) {
   if (summary.lines === 0) throw new PlaceOrderError('empty');
   let uid: string;
   try {
@@ -105,14 +106,14 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
   const pending = await loadPending(uid).catch(() => { throw new PlaceOrderError('unknown'); });
   const validPending = parsePendingOrder(pending);
   if (pending !== null && !validPending) throw new PlaceOrderError('unknown');
-  const finish = async (id: string, raqam: number, phone: string, ordered: Record<string, number>, recovered: boolean) => {
+  const finish = async (id: string, raqam: number, phone: string, ordered: Record<string, number>, recovered: boolean, actualPayment:PaymentMethod) => {
     if (auth.currentUser?.uid !== uid) throw new PlaceOrderError('auth');
     await cart.ordered(`${uid}/${id}`, ordered);
     await saveLocal(rateKey(uid), Date.now());
     await saveLocal(pendingKey, null);
     forgetIntent(uid,id);
     if(usesFirestoreCandidate)notifyCandidateRefresh({actor:uid,uid,id,inventoryMayChange:false});
-    return { id, uid, raqam, phone, recovered };
+    return { id, uid, raqam, phone, recovered, payment:actualPayment };
   };
   if (validPending) {
     // Only an actual server response can resolve an ambiguous earlier write.
@@ -120,7 +121,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
     if (existing !== null) {
       const order = readOrder(uid, validPending.id, existing);
       if (!order || order.raqam !== validPending.raqam || !order.items.length) throw new PlaceOrderError('unknown');
-      return finish(order.id, order.raqam, order.mijoz.telefon, Object.fromEntries(order.items.map((item) => [item.id, item.soni])), true);
+      return finish(order.id, order.raqam, order.mijoz.telefon, Object.fromEntries(order.items.map((item) => [item.id, item.soni])), true, order.tolov);
     }
     // Reuse the same key even if an earlier request is still being processed.
   } else {
@@ -131,7 +132,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
   const orderId = validPending?.id ?? push(ref(db, `orders/${uid}`)).key as string;
   const raqam = validPending?.raqam ?? 100000 + Math.floor(Math.random() * 900000);
   let writes: ReturnType<typeof buildOrderWrite>;
-  try { writes = buildOrderWrite({ uid, orderId, raqam, lines, summary, form, lang, platform: Platform.OS, ts: serverTimestamp() }); }
+  try { writes = buildOrderWrite({ uid, orderId, raqam, lines, summary, form, lang, platform: Platform.OS, ts: serverTimestamp(), payment }); }
   catch { throw new PlaceOrderError('rules'); }
   let intent: string;
   try { intent = checkoutIntent(writes[`orders/${uid}/${orderId}`]); }
@@ -164,7 +165,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
       await orderBackend('/v1/orders', { id: orderId, raqam, order: writes[`orders/${uid}/${orderId}`] }, uid);
       const confirmed = readOrder(uid, orderId, await readOrderRaw(uid,orderId));
       if (!confirmed || confirmed.raqam !== raqam || !confirmed.items.length) throw new PlaceOrderError('unknown');
-      return finish(confirmed.id, confirmed.raqam, confirmed.mijoz.telefon, Object.fromEntries(confirmed.items.map(item => [item.id, item.soni])), !!validPending);
+      return finish(confirmed.id, confirmed.raqam, confirmed.mijoz.telefon, Object.fromEntries(confirmed.items.map(item => [item.id, item.soni])), !!validPending, confirmed.tolov);
     }
     await writeServerJson(writes, uid);
   } catch (e) {
@@ -174,7 +175,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
     if (existing !== undefined && existing !== null) {
       const order = readOrder(uid, orderId, existing);
       if (!order || order.raqam !== raqam || !order.items.length) throw new PlaceOrderError('unknown');
-      return finish(order.id, order.raqam, order.mijoz.telefon, Object.fromEntries(order.items.map((item) => [item.id, item.soni])), true);
+      return finish(order.id, order.raqam, order.mijoz.telefon, Object.fromEntries(order.items.map((item) => [item.id, item.soni])), true, order.tolov);
     }
     if ((kind === 'permission' || kind === 'rate') && existing === null && !validPending) {
       await saveLocal(pendingKey, null).catch(() => {});
@@ -188,7 +189,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
     const qty = Math.min(line.qty, line.product.qoldiq);
     if (qty > 0) ordered[line.id] = qty;
   }
-  return finish(orderId, raqam, form.telefon, ordered, false);
+  return finish(orderId, raqam, form.telefon, ordered, false, payment);
 }
 
 /** Recover confirmed pending orders even if checkout is no longer accessible (empty cart). */

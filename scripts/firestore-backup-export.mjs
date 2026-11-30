@@ -9,7 +9,7 @@ import {parseBackupKey,sealBackup,openBackup,MAX_BACKUP_BYTES} from './backup-cr
 const project='optovik-n99-staging';
 const base='projects/'+project+'/databases/(default)/documents';
 const origin='https://firestore.googleapis.com/v1/';
-const roots=['n99Settings','n99Orders','n99Customers','n99Admins','n99Abandoned','n99Categories'];
+const roots=['n99Settings','n99Orders','n99Customers','n99Admins','n99Abandoned','n99Categories','n99PaymeTransactions'];
 const ok=v=>{if(!v)throw new Error('Invalid or incomplete staging snapshot');};
 const sort=v=>Object.keys(v).sort().map(k=>[k,v[k]]);
 export async function exportCandidate({token,fetcher=fetch,clock=Date.now}){

@@ -49,3 +49,33 @@ test('backup rejects impossible reservation status and inconsistent timestamps',
   assert.throws(()=>verifyCandidateBackup(damaged));
  }
 });
+
+
+test('encrypted Payme backup replays a reserved transaction without duplicate stock debit or refund',async()=>{
+ const {firestorePaymeAtomic}=await import('../backend/payme-firestore.mjs');
+ const {createPaymeService}=await import('../backend/payme-service.mjs');
+ const db=syntheticSeed(admin),run=makeRun(db),product=paths.product('optika','synthetic-fara');
+ await executeFirestoreOrder(run,'create',uid,{id,raqam:123456,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov:'payme',til:'uz',platforma:'ios',items:{optika:{'synthetic-fara':{narxi:100000,soni:1}}},summa:100000,jami:100000,soni:1,yetkazishNarxi:0}},now,{paymeEnabled:true});
+ const svc=createPaymeService({atomic:firestorePaymeAtomic(run),clock:()=>now+1});
+ const params={id:'payme-restore-test',time:now+1,account:{order_id:id},amount:10000000};
+ const reserved=await svc('CreateTransaction',params);
+ assert.equal(db.get(product).qoldiq,5);
+ const key=randomBytes(32),sealed=sealBackup(Buffer.from(JSON.stringify(makeCandidateBackup(db))),key);
+ const opened=openBackup(sealed,key);
+ assert.equal(opened.counts.paymeTransactions,1);
+ const restored=new Map(JSON.parse(opened.bytes.toString()).documents.map(d=>[d.path,d.value]));
+ const replay=createPaymeService({atomic:firestorePaymeAtomic(makeRun(restored)),clock:()=>now+2});
+ assert.deepEqual(await replay('CreateTransaction',params),reserved);
+ assert.equal(restored.get(product).qoldiq,5);
+ const paid=await replay('PerformTransaction',{id:params.id});
+ assert.equal(paid.state,2);
+ assert.deepEqual(await replay('PerformTransaction',{id:params.id}),paid);
+ assert.equal(restored.get(product).qoldiq,5);
+ const refunded=await replay('CancelTransaction',{id:params.id,reason:1});
+ assert.equal(refunded.state,-2);
+ assert.deepEqual(await replay('CancelTransaction',{id:params.id,reason:1}),refunded);
+ assert.equal(restored.get(product).qoldiq,6);
+ assert.equal(db.get(product).qoldiq,5);
+ assert.equal(verifyCandidateBackup(makeCandidateBackup(restored)).paymeTransactions,1);
+ key.fill(0);
+});
