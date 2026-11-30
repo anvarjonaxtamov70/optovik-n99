@@ -9,7 +9,7 @@ import {sweepPaymeReservations} from './payme-expiry.mjs';
 const runner=async(env,deadline,onTiming)=>syntheticDatasetRunner(firestoreRunner({token:await accessToken(env,deadline,'firestore'),deadline,onTiming}));
 const api=createFirestoreApi({
  enabled:env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_DATASET==='synthetic-only',
- authenticate:identity,runner,paymeEnabled:env=>paymeTestEnabled(env)&&typeof env.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID),
+ authenticate:identity,runner,fiscalRequired:env=>env.N99_PAYME_FISCAL==='enabled',paymeEnabled:env=>paymeTestEnabled(env)&&typeof env.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID),
 });
 const http=withPaymeRoute(api,{runner});
 export default {
