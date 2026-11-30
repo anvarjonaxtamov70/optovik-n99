@@ -232,4 +232,14 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  assert.equal(await stock(),1);assert.equal((await get(winner)).order.paymentStatus,'refunded');
  const statement=await service('GetStatement',{from:time,to:time});
  assert.equal(statement.transactions.length,1);assert.equal(statement.transactions[0].id,p.id);assert.equal(statement.transactions[0].state,-2);
+ const {withPaymeRoute}=await import('../backend/payme-route.mjs');
+ const route=withPaymeRoute({fetch:async()=>new Response(null,{status:404})},{runner:async()=>isolated,clock:()=>tick});
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_FIRESTORE_CANDIDATE:'enabled',N99_DATASET:'synthetic-only',N99_PAYME_MODE:'sandbox',N99_PAYME_LOGIN:'Paycom',N99_PAYME_TEST_KEY:'test-only'};
+ const invoke=(method,params)=>route.fetch(new Request('https://example.test/v1/payme/merchant',{method:'POST',headers:{Authorization:'Basic '+btoa('Paycom:test-only'),'Content-Type':'text/json'},body:JSON.stringify({method,params,id:99})}),env);
+ const httpStatement=await invoke('GetStatement',{from:time,to:time});
+ assert.equal(httpStatement.status,200);
+ assert.deepEqual(await httpStatement.json(),{result:statement,id:99});
+ const httpCheck=await invoke('CheckTransaction',{id:p.id});
+ assert.equal((await httpCheck.json()).result.state,-2);
+
 });
