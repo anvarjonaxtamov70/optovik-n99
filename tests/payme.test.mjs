@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createPaymeHandler,PaymeError,PAYME_METHODS} from '../backend/payme-protocol.mjs';
+import {createPaymeService,sumToTiyin,PAYME_TIMEOUT_MS} from '../backend/payme-service.mjs';
+
+const order='-N99abcdefghijklmnop', other='-N98abcdefghijklmnop';
+const start=1800000000000, auth='Basic '+btoa('Paycom:fixture-only');
+const req=(method,params,id=8,header=auth)=>new Request('https://example.invalid/v1/payme/merchant',{method:'POST',headers:{Authorization:header,'Content-Type':'text/json'},body:JSON.stringify({method,params,id})});
+const check={account:{order_id:order},amount:120000};
+const create={...check,id:'tx1',time:start};
+const code=(promise,n)=>assert.rejects(promise,{code:n});
+function fixture(){
+ let now=start, data={orders:{[order]:{amount:120000,status:'new'},[other]:{amount:120000,status:'new'}},stock:1,transactions:{}}, queue=Promise.resolve();
+ const atomic=fn=>{
+  const result=queue.then(async()=>{
+   const d=structuredClone(data);
+   const tx={
+    getInvoice:async id=>d.orders[id]?{amount:d.orders[id].amount,payable:d.orders[id].status==='new'&&d.stock>0}:null,
+    getTransaction:async id=>d.transactions[id]??null,
+    listTransactions:async(from,to)=>Object.values(d.transactions).filter(t=>t.time>=from&&t.time<=to),
+    reserveOrder:async(id,tid,amount)=>{
+     const o=d.orders[id];if(!o||o.status!=='new'||o.amount!==amount||d.stock<1)throw new PaymeError(-31008);
+     o.status='reserved';o.tid=tid;d.stock--;
+    },
+    payOrder:async(id,tid,amount)=>{
+     const o=d.orders[id];if(!o||o.status!=='reserved'||o.tid!==tid||o.amount!==amount)throw new PaymeError(-31008);
+     o.status='paid';
+    },
+    cancelOrder:async(id,tid,{paid})=>{
+     const o=d.orders[id];if(o?.status==='fulfilled')throw new PaymeError(-31007);
+     if(!o||o.tid!==tid||o.status!==(paid?'paid':'reserved'))throw new PaymeError(-32400);
+     o.status='canceled';d.stock++;
+    },
+    putTransaction:async t=>{d.transactions[t.id]=t;}
+   };
+   const value=await fn(tx);data=d;return value;
+  });queue=result.catch(()=>{});return result;
+ };
+ return {service:createPaymeService({atomic,clock:()=>now}),snapshot:()=>structuredClone(data),setNow:v=>{now=v;},fulfill:()=>{data.orders[order].status='fulfilled';}};
+}
+test('HTTP 200, id echo, Basic auth, and disabled default',async()=>{
+ let calls=0;const service=async()=>{calls++;return {allow:true};};
+ const disabled=createPaymeHandler({service,username:'Paycom',key:'fixture-only'});
+ let r=await disabled(req('CheckPerformTransaction',check));assert.equal(r.status,200);assert.equal((await r.json()).error.code,-32400);
+ const h=createPaymeHandler({service,username:'Paycom',key:'fixture-only',enabled:true});
+ r=await h(req('CheckPerformTransaction',check,12,'Basic '+btoa('Paycom:wrong')));
+ assert.equal(r.status,200);assert.deepEqual(await r.json(),{id:12,error:{code:-32504,message:{uz:'Ruxsat yo‘q',ru:'Недостаточно прав',en:'Unauthorized'},data:null}});
+ assert.equal(calls,0);
+ r=await h(req('CheckPerformTransaction',check,0));assert.deepEqual(await r.json(),{result:{allow:true},id:0});assert.equal(calls,1);
+});
+test('invalid requests, money, account, method and oversized body cannot reach service',async()=>{
+ let calls=0;const h=createPaymeHandler({enabled:true,username:'Paycom',key:'fixture-only',service:async()=>{calls++;return {};}});
+ for(const [m,p,c] of [['Unknown',{},-32601],['CheckPerformTransaction',{...check,amount:1.5},-31001],['CheckPerformTransaction',{...check,account:{order_id:'bad'}},-31050],['CreateTransaction',{...create,time:-1},-32600],['GetStatement',{from:2,to:1},-32600],['PerformTransaction',{id:'__proto__'},-32600]]){
+  const j=await (await h(req(m,p))).json();assert.equal(j.error.code,c);
+  if(c===-31050)assert.equal(j.error.data,'order_id');
+ }
+ assert.equal((await (await h(new Request('https://example.invalid',{method:'GET'}))).json()).error.code,-32300);
+ assert.equal((await (await h(new Request('https://example.invalid',{method:'POST',body:'{' }))).json()).error.code,-32700);
+ assert.equal((await (await h(new Request('https://example.invalid',{method:'POST',body:'x'.repeat(17000)}))).json()).error.code,-32600);
+ assert.equal(calls,0);
+});
+test('all six method names dispatch; untrusted extra parameters removed',async()=>{
+ const seen=[];const h=createPaymeHandler({enabled:true,username:'Paycom',key:'fixture-only',service:async(m,p)=>{seen.push([m,p]);return {};}});
+ const params=[check,create,{id:'tx1'},{id:'tx1',reason:1},{id:'tx1'},{from:start,to:start}];
+ for(let i=0;i<PAYME_METHODS.length;i++)assert.equal((await (await h(req(PAYME_METHODS[i],{...params[i],private:'secret'}))).json()).error,undefined);
+ assert.deepEqual(seen,PAYME_METHODS.map((m,i)=>[m,params[i]]));
+});
+test('unexpected backend errors return sanitized system error',async()=>{
+ const h=createPaymeHandler({enabled:true,username:'Paycom',key:'fixture-only',service:async()=>{throw Error('private-secret');}});
+ const response=await h(req('CheckPerformTransaction',check));const j=await response.text();
+ assert.equal(JSON.parse(j).error.code,-32400);assert.ok(!j.includes('private-secret'));
+});
+test('integer tiyin conversion and wrong totals',async()=>{
+ assert.equal(sumToTiyin(1200),120000);for(const v of [0,-1,1.1,Number.MAX_SAFE_INTEGER,NaN])assert.throws(()=>sumToTiyin(v),{code:-31001});
+ const f=fixture();await code(f.service('CheckPerformTransaction',{...check,amount:1200}),-31001);
+ await code(f.service('CreateTransaction',{...create,amount:1200}),-31001);assert.equal(f.snapshot().stock,1);
+});
+test('create, retry, perform, retry, check and cancel are idempotent',async()=>{
+ const f=fixture();const s=f.service;
+ assert.deepEqual(await s('CheckPerformTransaction',check),{allow:true});
+ const a=await s('CreateTransaction',create);assert.deepEqual(await s('CreateTransaction',create),a);assert.equal(f.snapshot().stock,0);
+ f.setNow(start+10);const b=await s('PerformTransaction',{id:'tx1'});assert.equal(b.state,2);assert.deepEqual(await s('PerformTransaction',{id:'tx1'}),b);
+ assert.equal((await s('CheckTransaction',{id:'tx1'})).perform_time,start+10);
+ f.setNow(start+20);const c=await s('CancelTransaction',{id:'tx1',reason:1});assert.equal(c.state,-2);
+ assert.deepEqual(await s('CancelTransaction',{id:'tx1',reason:2}),c);assert.equal(f.snapshot().stock,1);
+ await code(s('PerformTransaction',{id:'tx1'}),-31008);
+});
+test('two concurrent buyers cannot reserve one unit twice',async()=>{
+ const f=fixture();const results=await Promise.allSettled([f.service('CreateTransaction',create),f.service('CreateTransaction',{...create,id:'tx2',account:{order_id:other}})]);
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);assert.equal(f.snapshot().stock,0);assert.equal(Object.keys(f.snapshot().transactions).length,1);
+});
+test('timeout releases stock before returning failure and cannot perform afterward',async()=>{
+ const f=fixture();await f.service('CreateTransaction',create);f.setNow(start+PAYME_TIMEOUT_MS);
+ await code(f.service('PerformTransaction',{id:'tx1'}),-31008);
+ const t=await f.service('CheckTransaction',{id:'tx1'});assert.equal(t.state,-1);assert.equal(t.reason,4);assert.equal(f.snapshot().stock,1);
+ await code(f.service('PerformTransaction',{id:'tx1'}),-31008);assert.equal(f.snapshot().stock,1);
+});
+test('cancel prior to payment and refuse refund after fulfillment',async()=>{
+ const f=fixture();await f.service('CreateTransaction',create);
+ assert.equal((await f.service('CancelTransaction',{id:'tx1',reason:1})).state,-1);assert.equal(f.snapshot().stock,1);
+ const g=fixture();await g.service('CreateTransaction',create);await g.service('PerformTransaction',{id:'tx1'});g.fulfill();
+ await code(g.service('CancelTransaction',{id:'tx1',reason:1}),-31007);assert.equal(g.snapshot().stock,0);
+});
+test('transaction identity mismatch and missing transaction cannot change stock',async()=>{
+ const f=fixture();await f.service('CreateTransaction',create);
+ await code(f.service('CreateTransaction',{...create,account:{order_id:other}}),-31008);
+ await code(f.service('PerformTransaction',{id:'missing'}),-31003);assert.equal(f.snapshot().stock,0);
+});
+test('statement uses inclusive provider time and excludes failed transactions',async()=>{
+ const f=fixture();await f.service('CreateTransaction',create);f.setNow(start+1);
+ await code(f.service('CreateTransaction',{...create,id:'failed',amount:5}),-31050);
+ await f.service('CancelTransaction',{id:'tx1',reason:1});
+ await f.service('CreateTransaction',{...create,id:'tx2',time:start+1,account:{order_id:other}});
+ const x=await f.service('GetStatement',{from:start,to:start+1});assert.deepEqual(x.transactions.map(t=>t.id),['tx1','tx2']);
+ assert.equal(x.transactions[0].state,-1);assert.equal(x.transactions[1].account.order_id,other);
+ assert.deepEqual((await f.service('GetStatement',{from:start+2,to:start+2})).transactions,[]);
+});
