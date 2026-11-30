@@ -78,6 +78,8 @@ export function createPaymeService({atomic,clock=Date.now}){
     }
     if(p.time>now||now-p.time>=PAYME_TIMEOUT_MS)fail(-31008);
     const o=await tx.getInvoice(p.account.order_id);
+    // Sandbox requires -31008 for a distinct transaction on a reserved one-time invoice.
+    if(o?.activeTransaction===true)fail(-31008);
     checkInvoice(o,p);
     // The adapter MUST assert one payable transaction per order and reserve stock atomically.
     await tx.reserveOrder(p.account.order_id,p.id,p.amount,now);
