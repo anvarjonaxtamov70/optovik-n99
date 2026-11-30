@@ -18,7 +18,7 @@ import { distanceKm, formatKm, isValidLatLng, mapUrl, type LatLng } from '../dom
 import { canCustomerCancel, orderNumber, recomputeTotals, type Order } from '../domain/order';
 import { displayPhone } from '../domain/phone';
 import { useT, type TKey } from '../i18n';
-import { parsePaymeCheckout, parsePaymeStatus } from '../domain/paymeClient';
+import { parsePaymeCheckout, parsePaymeStatus, type PaymeStatus } from '../domain/paymeClient';
 import { candidateRequest, paymeTestBuild } from '../lib/orderBackend';
 import { notifyCandidateRefresh } from '../lib/candidateRefresh';
 import { confirmAsync } from '../lib/confirm';
@@ -178,6 +178,8 @@ function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
  const actor=useUid();
  const [busy,setBusy]=useState(false);
  const status=order.paymentStatus;
+ const [verified,setVerified]=useState<PaymeStatus|null>(null);
+ const fiscal=verified?.id===order.id&&verified.paymentStatus===status?verified.fiscal:undefined;
  const canCheck=!admin&&actor===order.uid;
  const open=async()=>{
   if(busy||!canCheck||!paymeTestBuild||status!=='pending')return;
@@ -195,6 +197,7 @@ function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
   try{
    const raw=await candidateRequest<unknown>('/v1/payme/status',{id:order.id},order.uid);
    const result=parsePaymeStatus(raw,order.id,order.jami);
+   setVerified(result);
    showToast(t(('payme.'+result.paymentStatus) as TKey),{kind:result.paymentStatus==='paid'?'success':undefined});
    notifyCandidateRefresh({actor:order.uid,uid:order.uid,id:order.id,inventoryMayChange:true});
   }catch{showToast(t('payme.error'),{kind:'error'});}
@@ -204,6 +207,8 @@ function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
   <View style={styles.row}><Txt variant="h3" style={styles.flex}>{t('payme.title')}</Txt><Txt variant="bodyStrong">{money(order.jami)}</Txt></View>
   <Txt variant="bodyStrong" color={status==='paid'?colors.success:colors.muted}>{status?t(('payme.'+status) as TKey):t('payme.error')}</Txt>
   <Txt variant="small">{t('payme.note')}</Txt>
+  {fiscal?<Txt variant="small">{t('payme.receipt')}: {t(('payme.receipt.'+fiscal.perform) as TKey)}</Txt>:null}
+  {fiscal?.cancel?<Txt variant="small">{t('payme.refundReceipt')}: {t(('payme.receipt.'+fiscal.cancel) as TKey)}</Txt>:null}
   {canCheck&&paymeTestBuild&&status==='pending'?<Button title={t('payme.open')} disabled={busy} onPress={()=>void open()}/>:null}
   {canCheck?<Button title={t('payme.check')} variant="secondary" loading={busy} disabled={busy} onPress={()=>void check()}/>:null}
  </Card>;
