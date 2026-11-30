@@ -39,6 +39,16 @@ test('fiscal-required checkout rejects missing metadata, snapshots fiscal fields
  db.set(path,{...db.get(path),fiscal});
  await create();
  const snapshot=db.get(paths.order(id)).paymeFiscalDetail;
+ const {readPaymeCheckout}=await import('../backend/payme-checkout.mjs');
+ const options={link:true,merchantId:'1234567890abcdef12345678',fiscalRequired:true};
+ const checkout=await readPaymeCheckout(run,uid,{id},options);
+ assert.equal(checkout.amount,10000000);
+ const original=db.get(paths.order(id));
+ const invalid={...original};delete invalid.paymeFiscalDetail;
+ db.set(paths.order(id),invalid);
+ await assert.rejects(readPaymeCheckout(run,uid,{id},options),/fiscal-data-invalid/);
+ db.set(paths.order(id),original);
+
  assert.equal(snapshot.items[0].code,fiscal.mxik);
  // Subsequent catalog edits do not change the immutable snapshot.
  db.set(path,{...db.get(path),fiscal:{...fiscal,mxik:'00000000000000002'}});
