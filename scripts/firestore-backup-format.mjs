@@ -4,6 +4,7 @@ import {paths} from '../backend/firestore-orders.mjs';
 import {documentFields} from '../backend/firestore-rest.mjs';
 import {validateFiscalDetail,validateProductFiscal} from '../backend/payme-fiscal.mjs';
 import {validateStoredReceipts} from '../backend/payme-receipts.mjs';
+import {STUDIO_QUOTA} from '../backend/product-studio-quota.mjs';
 import {publicSettings} from '../backend/firestore-aux.mjs';
 import {publicBannerSnapshot} from '../backend/firestore-isolation.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -16,7 +17,7 @@ export function verifyCandidateBackup(snapshot){
  ok(typeof snapshot.capturedAt==='string'&&Number.isFinite(Date.parse(snapshot.capturedAt)));
  const root={tovarlar:map(),orders:map(),orderIndex:map()};
  const paymeOrders=new Map(),paymeTransactions=new Map();
- const seen=new Set();let customers=0,admins=0,banners=0,markers=0;
+ const seen=new Set();let customers=0,admins=0,banners=0,markers=0,studioQuota=0;
  const timestamp=v=>Number.isSafeInteger(v)&&v>=0;
  for(const doc of snapshot.documents){
   ok(rec(doc)&&Object.keys(doc).length===2&&typeof doc.path==='string'&&Object.hasOwn(doc,'value')&&!seen.has(doc.path));
@@ -62,6 +63,12 @@ export function verifyCandidateBackup(snapshot){
    if(t.state===-2)ok(t.perform_time>=t.create_time&&t.cancel_time>=t.perform_time&&timestamp(t.reason));
    validateStoredReceipts(t);
    paymeTransactions.set(a,t);
+  }else if(collection==='n99StudioQuota'&&parts.length===2){
+   const global=a==='global';
+   ok(global||(a.startsWith('admin_')&&paths.admin(segment(a.slice(6)))==='n99Admins/'+a.slice(6)));
+   ok(rec(value)&&Object.keys(value).length===1&&Array.isArray(value.attempts)&&value.attempts.length<=(global?STUDIO_QUOTA.global:STUDIO_QUOTA.admin));
+   ok(value.attempts.every((v,i)=>timestamp(v)&&v<=Date.parse(snapshot.capturedAt)&&(i===0||v>=value.attempts[i-1])));
+   studioQuota++;
   }else if(collection==='n99Customers'&&parts.length===2){
    ok(paths.customer(segment(a))===path&&rec(value)&&(value.lastOrderAt===undefined||timestamp(value.lastOrderAt)));customers++;
   }else if(collection==='n99Admins'&&parts.length===2){
@@ -95,7 +102,7 @@ export function verifyCandidateBackup(snapshot){
   const t=paymeTransactions.get(e.paymeTransaction);
   ok(t&&t.order_id===id);
  }
- return {...verifyRestore(root),documents:seen.size,customers,admins,banners,markers,...(paymeOrders.size||paymeTransactions.size?{paymeOrders:paymeOrders.size,paymeTransactions:paymeTransactions.size}:{})};
+ return {...verifyRestore(root),documents:seen.size,customers,admins,banners,markers,...(studioQuota?{studioQuota}:{}),...(paymeOrders.size||paymeTransactions.size?{paymeOrders:paymeOrders.size,paymeTransactions:paymeTransactions.size}:{})};
 }
 export function makeCandidateBackup(documents,capturedAt=new Date().toISOString()){
  const snapshot={format:CANDIDATE_BACKUP_FORMAT,project:'optovik-n99-staging',capturedAt,documents:[...documents].map(([path,value])=>({path,value:structuredClone(value)})).sort((a,b)=>a.path.localeCompare(b.path))};
