@@ -2,6 +2,7 @@
 // The runner supplies atomic get/set operations; never expose this module to Expo clients.
 import { createOrder, transition, abandonOrder } from './staging-worker.mjs';
 import {customerOrderView} from './firestore-order-view.mjs';
+import {buildFiscalDetail} from './payme-fiscal.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const own=(v,k)=>rec(v)&&Object.hasOwn(v,k)?v[k]:undefined;
 const map=()=>Object.create(null);
@@ -48,7 +49,7 @@ async function loadMarkers(tx,root,uid){
   const marks=await tx.get(paths.abandoned(uid));
   if(marks!==null){if(!rec(marks)||Object.keys(marks).length>20)fail('invalid-data',503);root.abandonedOrders[uid]=marks;}
 }
-export async function executeFirestoreOrder(run,operation,actor,body,now,{paymeEnabled=false}={}){
+export async function executeFirestoreOrder(run,operation,actor,body,now,{paymeEnabled=false,fiscalRequired=false}={}){
   key(actor);if(!rec(body))fail('invalid-request');
   const id=orderId(body.id);
   if(!['create','change','abandon'].includes(operation))fail('invalid-request');
@@ -77,7 +78,8 @@ export async function executeFirestoreOrder(run,operation,actor,body,now,{paymeE
           if(!Number.isSafeInteger(order.jami*100)||order.jami<=0)fail('invalid-order',409);
           order.tolov='payme';order.paymentStatus='pending';
         }
-        putOrder(tx,root,uid,id);tx.set(paths.customer(uid),root.customers[uid]);
+        const fiscal=wantsPayme&&fiscalRequired?buildFiscalDetail(root.orders[uid][id],root.tovarlar):undefined;
+        putOrder(tx,root,uid,id,fiscal?{paymeFiscalDetail:fiscal}:undefined);tx.set(paths.customer(uid),root.customers[uid]);
       }
       return result.value;
     }
