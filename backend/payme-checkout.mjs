@@ -3,6 +3,7 @@ import {paths} from './firestore-orders.mjs';
 import {validOrderId} from './payme-protocol.mjs';
 import {sumToTiyin} from './payme-service.mjs';
 import {validateFiscalDetail} from './payme-fiscal.mjs';
+import {fiscalReceiptStatus} from './payme-receipts.mjs';
 const fail=(message,status)=>{throw Object.assign(new Error(message),{status});};
 const states={reserved:1,paid:2,canceled:-1,refunded:-2};
 const validMerchant=v=>typeof v==='string'&&/^[a-fA-F0-9]{24}$/.test(v);
@@ -24,6 +25,7 @@ export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalR
   const o=entry.order,s=o.paymentStatus;
   if(!['pending','reserved','paid','canceled','refunded'].includes(s)||entry.index.jami!==o.jami||entry.index.holat!==o.holat||!Number.isSafeInteger(o.jami)||o.jami<=0)fail('invalid-data',503);
   const amount=sumToTiyin(o.jami);
+  let fiscal;
   if(s==='pending'){
    if(entry.paymeTransaction!==undefined||o.holat!=='yangi'||o.zaxira===true)fail('invalid-data',503);
   }else{
@@ -31,9 +33,10 @@ export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalR
    if(typeof tid!=='string'||!/^[-_A-Za-z0-9]{1,128}$/.test(tid)||/^__.*__$/.test(tid))fail('invalid-data',503);
    const t=await tx.get('n99PaymeTransactions/'+tid);
    if(!t||t.id!==tid||t.order_id!==b.id||t.amount!==amount||t.state!==states[s])fail('invalid-data',503);
+   if(t.fiscal!==undefined)fiscal=fiscalReceiptStatus(t);
    if(s==='reserved'&&(o.holat!=='yangi'||o.zaxira!==true)||s==='paid'&&(!['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(o.holat)||o.zaxira!==true)||['canceled','refunded'].includes(s)&&(o.holat!=='bekor'||o.zaxira!==false))fail('invalid-data',503);
   }
-  const result={id:b.id,paymentStatus:s,amount,currency:'UZS'};
+  const result={id:b.id,paymentStatus:s,amount,currency:'UZS',...(fiscal?{fiscal}:{})};
   if(!link)return result;
   if(s!=='pending')fail('payment-transition-blocked',409);
   if(fiscalRequired||entry.paymeFiscalDetail!==undefined)validateFiscalDetail(o,entry.paymeFiscalDetail);
