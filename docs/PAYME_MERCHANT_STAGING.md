@@ -67,3 +67,13 @@ The staging candidate Worker now dispatches POST /v1/payme/merchant separately f
 6. Production remains blocked on complete fiscal metadata, mobile/admin UI, sandbox acceptance, capacity/reconciliation, actual backup restore and owner approval.
 
 Source: https://developer.help.paycom.uz/metody-merchant-api/createtransaction/
+
+
+## Phase 5 — customer checkout and financial restore (pending CI)
+
+- Authenticated POST /v1/payme/checkout and POST /v1/payme/status accept only an internal order ID. Ownership is verified in the same read-only snapshot as the order and, when present, payment ledger. Missing and foreign orders return the same response. Neither route accepts a client amount, merchant key, return URL or payment status.
+- Customer checkout creates a GET redirect on the fixed official sandbox origin https://test.paycom.uz with Base64-encoded merchant ID, ac.order_id, amount in tiyin and order language. Only pending Payme orders can receive a checkout link. Require a valid sandbox N99_PAYME_MERCHANT_ID in addition to all existing sandbox gates before creating Payme orders. No production checkout origin is implemented.
+- Status reads remain available to the owner when the checkout gate is disabled (provided the candidate itself is enabled). Inconsistent order/ledger state fails closed. Status response contains no provider transaction ID or personal data.
+- Official references: https://developer.help.paycom.uz/initsializatsiya-platezhey/otpravka-cheka-po-metodu-get/ and https://developer.help.paycom.uz/pesochnitsa/ . Callback and verified iOS/Android deep links remain pending technician agreement and actual device tests. A browser return cannot change payment status.
+- Added unit checks, actual emulator API exercises, encrypted reserve recovery replay, and create-only encrypted financial snapshot restore in a separate local emulator namespace. Synthetic restore verifies selected documents and does not prove a complete live backup.
+- Operator remains responsible for actual Cloudflare deployment and test credential provisioning. Production remains disabled. Remaining: confirm sandbox merchant account type, login, merchant ID and test secret, run actual Payme sandbox certification; integrate app checkout and admin UI, fiscal metadata and verified callback; review production capacity, actual backup and cutover.
