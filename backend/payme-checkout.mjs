@@ -2,6 +2,7 @@
 import {paths} from './firestore-orders.mjs';
 import {validOrderId} from './payme-protocol.mjs';
 import {sumToTiyin} from './payme-service.mjs';
+import {validateFiscalDetail} from './payme-fiscal.mjs';
 const fail=(message,status)=>{throw Object.assign(new Error(message),{status});};
 const states={reserved:1,paid:2,canceled:-1,refunded:-2};
 const validMerchant=v=>typeof v==='string'&&/^[a-fA-F0-9]{24}$/.test(v);
@@ -12,7 +13,7 @@ export function sandboxCheckoutLink({merchantId,id,amount,lang}){
  const params='m='+merchantId+';ac.order_id='+id+';a='+amount+';l='+lang;
  return 'https://test.paycom.uz/'+btoa(params);
 }
-export async function readPaymeCheckout(run,uid,b,{merchantId,link=false}={}){
+export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalRequired=false}={}){
  if(!b||!validOrderId(b.id)||Object.keys(b).some(k=>k!=='id'))fail('invalid-request',400);
  if(link&&!validMerchant(merchantId))fail('payment-disabled',409);
  const path=paths.order(b.id);
@@ -35,6 +36,7 @@ export async function readPaymeCheckout(run,uid,b,{merchantId,link=false}={}){
   const result={id:b.id,paymentStatus:s,amount,currency:'UZS'};
   if(!link)return result;
   if(s!=='pending')fail('payment-transition-blocked',409);
+  if(fiscalRequired||entry.paymeFiscalDetail!==undefined)validateFiscalDetail(o,entry.paymeFiscalDetail);
   return {...result,checkoutUrl:sandboxCheckoutLink({merchantId,id:b.id,amount,lang:o.til})};
  },[path]);
 }
