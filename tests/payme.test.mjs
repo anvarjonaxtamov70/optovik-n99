@@ -242,11 +242,11 @@ test('optional SetFiscalData is authenticated, separate by type, idempotent and 
  assert.deepEqual(f.snapshot(),after);
 });
 
-test('sandbox one-time invoice rejects a distinct transaction with -31008 and preserves original reservation',async()=>{
+test('sandbox one-time invoice rejects a distinct transaction with -31050 and preserves original reservation',async()=>{
  const f=fixture();const first=await f.service('CreateTransaction',create);
  const h=createPaymeHandler({service:f.service,username:'Paycom',key:'fixture-only',enabled:true});
  const r=await h(req('CreateTransaction',{...create,id:'another-tx'}));
- assert.equal(r.status,200);assert.equal((await r.json()).error.code,-31008);
+ assert.equal(r.status,200);const rejected=await r.json();assert.equal(rejected.error.code,-31050);assert.equal(rejected.error.data,'order_id');
  assert.equal(f.snapshot().stock,0);assert.equal(Object.keys(f.snapshot().transactions).length,1);
  assert.deepEqual(await f.service('CreateTransaction',create),first);
  await code(f.service('CreateTransaction',{...create,id:'unknown-tx',account:{order_id:'-UNKNOWNAAAAAAAAAAAA'}}),-31050);
