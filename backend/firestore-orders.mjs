@@ -43,7 +43,7 @@ async function loadProducts(tx,root,items){
   const values=tx.getAll&&productPaths.length?await tx.getAll(productPaths):await Promise.all(productPaths.map(path=>tx.get(path)));
   list.forEach(([cat,id],i)=>{if(values[i]!==null){root.tovarlar[cat]??=map();root.tovarlar[cat][id]=values[i];}});
 }
-function putOrder(tx,root,uid,id){tx.set(paths.order(id),{order:root.orders[uid][id],index:root.orderIndex[id]});}
+function putOrder(tx,root,uid,id,entry){tx.set(paths.order(id),{...entry,order:root.orders[uid][id],index:root.orderIndex[id]});}
 async function loadMarkers(tx,root,uid){
   const marks=await tx.get(paths.abandoned(uid));
   if(marks!==null){if(!rec(marks)||Object.keys(marks).length>20)fail('invalid-data',503);root.abandonedOrders[uid]=marks;}
@@ -103,7 +103,7 @@ export async function executeFirestoreOrder(run,operation,actor,body,now,{paymeE
     const result=transition(root,actor,body,now);
     if(result.changed){
       for(const [cat,group] of Object.entries(root.tovarlar))for(const [pid,p] of Object.entries(group))tx.set(paths.product(cat,pid),p);
-      putOrder(tx,root,uid,id);
+      putOrder(tx,root,uid,id,initial[0]);
     }
     // Snapshot is returned only to an authorized caller, after the runner commits.
     return body.includeOrder===true?{...result.value,order:root.admins[actor]===true?root.orders[uid][id]:customerOrderView(root.orders[uid][id])}:result.value;
