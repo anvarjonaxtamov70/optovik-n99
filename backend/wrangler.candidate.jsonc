@@ -10,6 +10,7 @@
     "N99_DATASET": "synthetic-only",
     "N99_SMS_ENABLED": "disabled",
     "N99_PAYME_MODE": "disabled",
-    "N99_PAYME_EXPIRY": "disabled"
+    "N99_PAYME_EXPIRY": "disabled",
+    "N99_PAYME_FISCAL": "disabled"
   }
 }
