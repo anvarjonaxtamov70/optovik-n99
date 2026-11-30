@@ -231,6 +231,9 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  assert.equal((await get(winner)).order.paymentStatus,'reserved');
  assert.equal((await get(winner)).order.holat,'yangi');
  assert.deepEqual(await service('CreateTransaction',p),results[pos].value);
+ await assert.rejects(service('CreateTransaction',{...p,id:'payme-emulator-duplicate'}),{code:-31008});
+ assert.equal(await stock(),0);
+ assert.equal(await run(tx=>tx.get('n99PaymeTransactions/payme-emulator-duplicate')),null);
  await assert.rejects(executeFirestoreOrder(isolated,'change',owner,{id:winner,uid:owner,expected:'yangi',next:'bekor'},time),/payment-transition-blocked/);
  tick++;
  const paid=await service('PerformTransaction',{id:p.id});
