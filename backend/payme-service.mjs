@@ -3,6 +3,7 @@
 // the same transaction. reserve/pay/cancel perform real order & inventory mutations,
 // not a second financial authority. Staging adapter shares order and stock writes.
 import {PaymeError,validOrderId} from './payme-protocol.mjs';
+import {mergeFiscalReceipt,validateStoredReceipts} from './payme-receipts.mjs';
 export const PAYME_TIMEOUT_MS=43200000;
 const fail=(code,data)=>{throw new PaymeError(code,data);};
 const integer=v=>Number.isSafeInteger(v)&&v>=0;
@@ -18,6 +19,7 @@ const statement=t=>({id:t.id,time:t.time,amount:t.amount,account:{order_id:t.ord
 function assertRecord(t,id){
  if(!t||t.id!==id||!validOrderId(t.order_id)||!integer(t.amount)||t.amount===0||!integer(t.time)||!integer(t.create_time)||!integer(t.perform_time)||!integer(t.cancel_time)||typeof t.transaction!=='string'||!t.transaction||![1,2,-1,-2].includes(t.state))fail(-32400);
  if((t.state===1&&(t.perform_time!==0||t.cancel_time!==0||t.reason!==null))||(t.state===2&&(t.perform_time<t.create_time||t.cancel_time!==0||t.reason!==null))||(t.state===-1&&(t.perform_time!==0||t.cancel_time<t.create_time||!integer(t.reason)))||(t.state===-2&&(t.perform_time<t.create_time||t.cancel_time<t.perform_time||!integer(t.reason))))fail(-32400);
+ try{validateStoredReceipts(t);}catch{fail(-32400);}
  return t;
 }
 function checkInvoice(o,p){
@@ -82,6 +84,12 @@ export function createPaymeService({atomic,clock=Date.now}){
     const t={id:p.id,time:p.time,amount:p.amount,order_id:p.account.order_id,transaction:p.id,create_time:now,perform_time:0,cancel_time:0,state:1,reason:null};
     await tx.putTransaction(t);
     return {result:created(t)};
+   }
+   if(method==='SetFiscalData'){
+    if(!existing)fail(-32001);
+    let updated;try{updated=mergeFiscalReceipt(existing,p.type,p.fiscal_data);}catch{fail(-32602);}
+    if(updated!==existing)await tx.putTransaction(updated);
+    return {result:{success:true}};
    }
    if(!existing)fail(-31003);
    if(method==='CheckTransaction')return {result:view(await expire(tx,existing,now))};
