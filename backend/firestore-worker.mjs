@@ -5,13 +5,16 @@ import {syntheticDatasetRunner} from './firestore-isolation.mjs';
 import {createFirestoreApi} from './firestore-api.mjs';
 import {withPaymeRoute,paymeTestEnabled} from './payme-route.mjs';
 import {sweepPaymeReservations} from './payme-expiry.mjs';
+import {withStudioRoute} from './product-studio-http.mjs';
 // Operator selected Eskiz SMS. Telegram modules remain offline reference code.
 const runner=async(env,deadline,onTiming)=>syntheticDatasetRunner(firestoreRunner({token:await accessToken(env,deadline,'firestore'),deadline,onTiming}));
-const api=createFirestoreApi({
+const dependencies={
  enabled:env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_DATASET==='synthetic-only',
  authenticate:identity,runner,fiscalRequired:env=>env.N99_PAYME_FISCAL==='enabled',paymeEnabled:env=>paymeTestEnabled(env)&&typeof env.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID),
-});
-const http=withPaymeRoute(api,{runner});
+};
+const api=createFirestoreApi(dependencies);
+const studio=withStudioRoute({...dependencies,fallback:api});
+const http=withPaymeRoute(studio,{runner});
 export default {
  fetch:http.fetch,
  async scheduled(_event,env){
