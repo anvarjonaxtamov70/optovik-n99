@@ -48,7 +48,7 @@ async function loadMarkers(tx,root,uid){
   const marks=await tx.get(paths.abandoned(uid));
   if(marks!==null){if(!rec(marks)||Object.keys(marks).length>20)fail('invalid-data',503);root.abandonedOrders[uid]=marks;}
 }
-export async function executeFirestoreOrder(run,operation,actor,body,now){
+export async function executeFirestoreOrder(run,operation,actor,body,now,{paymeEnabled=false}={}){
   key(actor);if(!rec(body))fail('invalid-request');
   const id=orderId(body.id);
   if(!['create','change','abandon'].includes(operation))fail('invalid-request');
@@ -66,8 +66,19 @@ export async function executeFirestoreOrder(run,operation,actor,body,now){
         if(shop!==null)root.settings={shop};
         await loadProducts(tx,root,body.order?.items);
       }
-      const result=createOrder(root,uid,body,now);
-      if(result.changed){putOrder(tx,root,uid,id);tx.set(paths.customer(uid),root.customers[uid]);}
+      const wantsPayme=body.order?.tolov==='payme';
+      const previous=own(root.orders[uid],id);
+      if(previous&&((previous.tolov==='payme')!==wantsPayme))fail('id-conflict',409);
+      if(wantsPayme&&!paymeEnabled)fail('payment-disabled',409);
+      const result=createOrder(root,uid,wantsPayme?{...body,order:{...body.order,tolov:'naqd'}}:body,now);
+      if(result.changed){
+        if(wantsPayme){
+          const order=root.orders[uid][id];
+          if(!Number.isSafeInteger(order.jami*100)||order.jami<=0)fail('invalid-order',409);
+          order.tolov='payme';order.paymentStatus='pending';
+        }
+        putOrder(tx,root,uid,id);tx.set(paths.customer(uid),root.customers[uid]);
+      }
       return result.value;
     }
     if(operation==='abandon'){
@@ -79,6 +90,8 @@ export async function executeFirestoreOrder(run,operation,actor,body,now){
     if(initial[1]===true)root.admins[actor]=true;
     const order=own(root.orders[uid],id);
     const authorized=root.admins[actor]===true||(actor===uid&&body.next==='bekor'&&body.expected==='yangi');
+    // Payme owns reserve/payment/cancellation; ordinary transitions can only fulfill a paid order.
+    if(authorized&&order?.tolov==='payme'&&(order.paymentStatus!=='paid'||body.next==='bekor'||body.next==='tasdiqlandi'))fail('payment-transition-blocked',409);
     if(authorized&&order&&order.holat===body.expected&&order.holat!==body.next&&(body.next==='tasdiqlandi'||(body.next==='bekor'&&order.zaxira===true))){
       await loadProducts(tx,root,order.items);
       // An archived item cannot be newly reserved; cancellation of an existing reservation remains valid.
