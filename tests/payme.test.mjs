@@ -251,3 +251,17 @@ test('sandbox one-time invoice rejects a distinct transaction with -31008 and pr
  assert.deepEqual(await f.service('CreateTransaction',create),first);
  await code(f.service('CreateTransaction',{...create,id:'unknown-tx',account:{order_id:'-UNKNOWNAAAAAAAAAAAA'}}),-31050);
 });
+
+test('checkout readiness diagnoses every missing configuration flag without exposing credentials or relaxing gates',async()=>{
+ const {paymeCheckoutReadiness,paymeCheckoutEnabled}=await import('../backend/firestore-worker.mjs');
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_FIRESTORE_CANDIDATE:'enabled',N99_DATASET:'synthetic-only',N99_PAYME_MODE:'sandbox',N99_PAYME_LOGIN:'Paycom',N99_PAYME_TEST_KEY:'fixture-key-only',N99_PAYME_MERCHANT_ID:'abcdef0123456789abcdef01'};
+ assert.equal(paymeCheckoutEnabled(env),true);
+ assert.ok(Object.values(paymeCheckoutReadiness(env)).every(v=>v===true));
+ for(const [field,flag] of [['FIREBASE_PROJECT_ID','staging'],['N99_FIRESTORE_CANDIDATE','candidate'],['N99_DATASET','synthetic'],['N99_PAYME_MODE','sandbox'],['N99_PAYME_LOGIN','loginValid'],['N99_PAYME_TEST_KEY','testKeyPresent'],['N99_PAYME_MERCHANT_ID','merchantFormatValid']]){
+  const invalid={...env,[field]:''};assert.equal(paymeCheckoutEnabled(invalid),false);assert.equal(paymeCheckoutReadiness(invalid)[flag],false);
+ }
+ const malformed={...env,N99_PAYME_MERCHANT_ID:env.N99_PAYME_MERCHANT_ID+' '};
+ assert.equal(paymeCheckoutEnabled(malformed),false);assert.equal(paymeCheckoutReadiness(malformed).merchantPresent,true);assert.equal(paymeCheckoutReadiness(malformed).merchantFormatValid,false);
+ const messages=[];const previous=console.warn;try{console.warn=(...args)=>messages.push(args);assert.equal(paymeCheckoutEnabled({...malformed,N99_PAYME_DIAGNOSTICS:'enabled'}),false);assert.equal(paymeCheckoutEnabled(malformed),false);assert.equal(paymeCheckoutEnabled({...malformed,FIREBASE_PROJECT_ID:'production',N99_PAYME_DIAGNOSTICS:'enabled'}),false);}finally{console.warn=previous;}
+ assert.equal(messages.length,1);assert.equal(messages[0][0],'n99-payme-config');assert.deepEqual(JSON.parse(messages[0][1]),paymeCheckoutReadiness(malformed));assert.ok(!JSON.stringify(messages).includes(env.N99_PAYME_TEST_KEY));assert.ok(!JSON.stringify(messages).includes(env.N99_PAYME_MERCHANT_ID));
+});
