@@ -26,3 +26,13 @@ Existing createOrder accepts only naqd and existing inventory reserve is coupled
 6. Add authenticated mobile redirect and server-verified payment status, admin visibility, two-language UI, deep-link return and real-device checks. No card details stored. Only after independent production readiness, merchant certification, owner authorization and migration plan, activate real payments.
 
 Test fixture serializes mutations and checks rollback; it does not prove actual Firestore atomicity or Payme compatibility. CI green is necessary, not sufficient. No production URLs or secrets are committed.
+
+
+## Phase 2 — atomic Firestore adapter (pending CI)
+
+- Added guarded Payme order creation using existing server-authoritative quote validation. No public HTTP caller enables it yet. The legacy RTDB Worker still accepts cash only.
+- Pending -> reserved -> paid or canceled/refunded. Reservation leaves fulfillment status yangi; successful payment moves it to tasdiqlandi without a second stock debit. Ordinary admin/customer transitions cannot approve unpaid orders or cancel paid orders outside Merchant API. Automated cancellation after tayyor/yolda/yetkazildi is conservatively refused pending merchant agreement.
+- Ledger, order and up to 50 stock documents are committed in the same transaction, within the existing 52-write limit. Transaction ID is stored outside customer order projection. Amount is integer tiyin. Provider timestamp is indexed for reconciliation.
+- Added actual local Firestore emulator scenario covering competing buyers, checkout default off, admin/customer bypass, duplicate Create/Perform/Cancel and inclusive statement. No live test run by this change.
+- GetStatement uses current runner's bounded read budget; 55 or more matching records return system error rather than silently truncating. Full scalable reconciliation must be implemented before production, and staging must stay below that cap for sandbox tests.
+- Still no route/deploy/secret or live payment. Backup validator/export/restore must support the new ledger, complete schema and indexes before public endpoint activation. Add endpoint guard, independent expiry cleanup, review account ID type and Payme error mapping, fiscal snapshot, sandbox configuration, and real-device checkout.
