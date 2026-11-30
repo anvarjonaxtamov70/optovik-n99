@@ -15,7 +15,7 @@ function fixture(){
   const result=queue.then(async()=>{
    const d=structuredClone(data);
    const tx={
-    getInvoice:async id=>d.orders[id]?{amount:d.orders[id].amount,payable:d.orders[id].status==='new'&&d.stock>0}:null,
+    getInvoice:async id=>d.orders[id]?{amount:d.orders[id].amount,payable:d.orders[id].status==='new'&&d.stock>0,activeTransaction:d.orders[id].status==='reserved'}:null,
     getTransaction:async id=>d.transactions[id]??null,
     listTransactions:async(from,to)=>Object.values(d.transactions).filter(t=>t.time>=from&&t.time<=to),
     reserveOrder:async(id,tid,amount)=>{
@@ -108,7 +108,7 @@ test('transaction identity mismatch and missing transaction cannot change stock'
 });
 test('statement uses inclusive provider time and excludes failed transactions',async()=>{
  const f=fixture();await f.service('CreateTransaction',create);f.setNow(start+1);
- await code(f.service('CreateTransaction',{...create,id:'failed',amount:5}),-31050);
+ await code(f.service('CreateTransaction',{...create,id:'failed',amount:5}),-31008);
  await f.service('CancelTransaction',{id:'tx1',reason:1});
  await f.service('CreateTransaction',{...create,id:'tx2',time:start+1,account:{order_id:other}});
  const x=await f.service('GetStatement',{from:start,to:start+1});assert.deepEqual(x.transactions.map(t=>t.id),['tx1','tx2']);
@@ -240,4 +240,14 @@ test('optional SetFiscalData is authenticated, separate by type, idempotent and 
  const disabled=createPaymeHandler({service:s,username:'Paycom',key:'fixture-only',enabled:true});
  assert.equal((await (await disabled(req('SetFiscalData',{id:'tx1',type:'PERFORM',fiscal_data:receipt}))).json()).error.code,-32601);
  assert.deepEqual(f.snapshot(),after);
+});
+
+test('sandbox one-time invoice rejects a distinct transaction with -31008 and preserves original reservation',async()=>{
+ const f=fixture();const first=await f.service('CreateTransaction',create);
+ const h=createPaymeHandler({service:f.service,username:'Paycom',key:'fixture-only',enabled:true});
+ const r=await h(req('CreateTransaction',{...create,id:'another-tx'}));
+ assert.equal(r.status,200);assert.equal((await r.json()).error.code,-31008);
+ assert.equal(f.snapshot().stock,0);assert.equal(Object.keys(f.snapshot().transactions).length,1);
+ assert.deepEqual(await f.service('CreateTransaction',create),first);
+ await code(f.service('CreateTransaction',{...create,id:'unknown-tx',account:{order_id:'-UNKNOWNAAAAAAAAAAAA'}}),-31050);
 });
