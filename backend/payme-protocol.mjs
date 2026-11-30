@@ -1,8 +1,11 @@
 // Payme Merchant API transport only. No database or production side effects.
 // The service must provide atomic, durable operations; never supply a mock in a deployed Worker.
+import {normalizeFiscalReceipt} from './payme-receipts.mjs';
 export const PAYME_PATH='/v1/payme/merchant';
 export const PAYME_METHODS=Object.freeze(['CheckPerformTransaction','CreateTransaction','PerformTransaction','CancelTransaction','CheckTransaction','GetStatement']);
 const messages={
+ '-32001':['Chek topilmadi','Чек с таким id не найден','Receipt not found'],
+ '-32602':['Fiskal parametrlar noto‘g‘ri','Неверные фискальные параметры','Invalid fiscal parameters'],
  '-32300':['POST talab qilinadi','Требуется POST','POST required'],
  '-32700':['JSON xatosi','Ошибка JSON','Invalid JSON'],
  '-32600':['So‘rov noto‘g‘ri','Неверный запрос','Invalid request'],
@@ -67,7 +70,7 @@ async function readBody(request){
  }catch(e){void reader.cancel().catch(()=>{});if(e instanceof PaymeError)throw e;fail(-32700);}
  finally{clearTimeout(timer);reader.releaseLock();}
 }
-export function createPaymeHandler({service,username,key,enabled=false}={}){
+export function createPaymeHandler({service,username,key,enabled=false,receiptsEnabled=false}={}){
  return async request=>{
   let id=null;
   try{
@@ -76,6 +79,14 @@ export function createPaymeHandler({service,username,key,enabled=false}={}){
    if(rec(body)&&Number.isSafeInteger(body.id))id=body.id;
    if(!await authorized(request.headers.get('Authorization'),username,key))fail(-32504);
    if(enabled!==true||!service)fail(-32400);
+   if(rec(body)&&body.method==='SetFiscalData'&&receiptsEnabled===true){
+    const p=body.params;
+    if(!rec(p)||!tid(p.id)||!['PERFORM','CANCEL'].includes(p.type)||Object.keys(p).some(k=>!['id','type','fiscal_data'].includes(k))||(body.id!==undefined&&id===null)||(body.jsonrpc!==undefined&&body.jsonrpc!=='2.0'))fail(-32602);
+    let data;try{data=normalizeFiscalReceipt(p.fiscal_data);}catch{fail(-32602);}
+    const result=await service('SetFiscalData',{id:p.id,type:p.type,fiscal_data:data});
+    if(result?.success!==true)fail(-32400);
+    return reply(id,{success:true});
+   }
    if(!rec(body)||id===null||typeof body.method!=='string'||!rec(body.params)||(body.jsonrpc!==undefined&&body.jsonrpc!=='2.0'))fail(-32600);
    if(!PAYME_METHODS.includes(body.method))fail(-32601,body.method.slice(0,100));
    validate(body.method,body.params);
