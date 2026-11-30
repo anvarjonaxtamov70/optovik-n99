@@ -22,3 +22,12 @@ test('Payme order parser keeps payment state independent of fulfillment and bloc
  const cash=readOrder('owner',id,{holat:'yangi',tolov:'naqd'});
  assert.equal(cash.tolov,'naqd');assert.equal(canCustomerCancel(cash),true);
 });
+
+
+test('fiscal status is allowlisted and separate from confirmed payment status',()=>{
+ const paid={...raw,paymentStatus:'paid',fiscal:{perform:'registered'}};
+ assert.deepEqual(parsePaymeStatus(paid,id,1200),paid);
+ const refunded={...raw,paymentStatus:'refunded',fiscal:{perform:'registered',cancel:'pending'}};
+ assert.deepEqual(parsePaymeStatus(refunded,id,1200),refunded);
+ for(const bad of [{...raw,fiscal:paid.fiscal},{...paid,fiscal:{perform:'registered',url:'https://untrusted.example'}},{...paid,fiscal:{perform:'registered',cancel:'registered'}},{...refunded,fiscal:{perform:'registered'}}])assert.throws(()=>parsePaymeStatus(bad,id,1200));
+});
