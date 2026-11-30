@@ -14,7 +14,7 @@ function fixture({unknown=false,wrongFields=false,paginate=false}={}){
   assert.equal(b.readTime,new Date(now-5000).toISOString());
   assert.equal(opt.headers['X-Goog-User-Project'],'optovik-n99-staging');
   assert.ok(url.startsWith('https://firestore.googleapis.com/v1/'+base+':'));
-  if(url.endsWith(':listCollectionIds'))return Response.json({collectionIds:unknown?['unexpected']:['n99Settings','n99Categories','n99Admins']});
+  if(url.endsWith(':listCollectionIds'))return Response.json({collectionIds:unknown?['unexpected']:['n99Settings','n99Categories','n99Admins',...(docs.has('n99StudioQuota/global')?['n99StudioQuota']:[])]});
   assert.ok(url.endsWith(':runQuery'));
   const q=b.structuredQuery,c=q.from[0].collectionId,after=q.startAt?.values[0].referenceValue;
   const rows=[...docs].filter(([p])=>c==='products'?p.includes('/products/'):p.startsWith(c+'/')&&p.split('/').length===2).sort(([a],[b])=>a.localeCompare(b)).filter(([p])=>!after||base+'/'+p>after).slice(0,q.limit).map(([p,v])=>({document:{name:base+'/'+p,fields:{...documentFields(p,v),...(wrongFields?{extra:{stringValue:'x'}}:{})}}}));
@@ -61,4 +61,18 @@ test('Payme ledger is exported and linked to the order; missing or inconsistent 
   s=>{s.documents.find(d=>d.path===orderPath).value.order.zaxira=false;},
   s=>{s.documents.find(d=>d.path===ledgerPath).value.reason=4;}
  ]){const bad=structuredClone(out);mutate(bad);assert.throws(()=>verifyCandidateBackup(bad));}
+});
+
+test('combined staging backup preserves Studio quota and rejects malformed attempt histories',async()=>{
+ const f=fixture();
+ f.docs.set('n99StudioQuota/global',{attempts:[now-70000,now-10000]});
+ f.docs.set('n99StudioQuota/admin_testadmin',{attempts:[now-10000]});
+ const out=await exportCandidate({token:'synthetic',fetcher:f.fetcher,clock:()=>now});
+ assert.equal(verifyCandidateBackup(out).studioQuota,2);
+ assert.deepEqual(new Map(out.documents.map(d=>[d.path,d.value])),f.docs);
+ for(const attempts of [[now],[now-10000,now-20000],Array(21).fill(now-10000)]){
+  const bad=structuredClone(out);
+  bad.documents.find(d=>d.path==='n99StudioQuota/global').value.attempts=attempts;
+  assert.throws(()=>verifyCandidateBackup(bad));
+ }
 });
