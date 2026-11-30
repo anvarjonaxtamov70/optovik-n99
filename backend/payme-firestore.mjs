@@ -72,7 +72,17 @@ export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}=
    getTransaction:id=>tx.get(txPath(id)),
    putTransaction:t=>tx.set(txPath(t.id),t),
    getInvoice:async id=>{
-    const p=await payable(id);if(!p)return null;
+    const p=await payable(id);
+    if(!p){
+     const e=await entry(id);
+     if(e!==null){
+      const o=verifyEntry(e);
+      if(o.tolov==='payme'&&o.paymentStatus==='reserved'&&o.holat==='yangi'&&o.zaxira===true&&typeof e.paymeTransaction==='string'){
+       return {amount:sumToTiyin(o.jami),payable:false,activeTransaction:true};
+      }
+     }
+     return null;
+    }
     const {rows,values}=await inventory(id,p.o);
     // Availability check only; reserve rechecks in the same transaction.
     const available=rows.every((r,i)=>rec(values[i])&&int(values[i].qoldiq,r.qty,1000000)&&(values[i].archived===undefined||values[i].archived===false));
