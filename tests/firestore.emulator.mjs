@@ -182,3 +182,54 @@ test('encrypted synthetic candidate backup restores into a separate disposable e
  assert.equal(result.restored,seed.size??seed.length);
  assert.equal(result.verified,result.restored);
 });
+
+
+test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancellation on actual emulator',async()=>{
+ const {firestorePaymeAtomic}=await import('../backend/payme-firestore.mjs');
+ const {createPaymeService}=await import('../backend/payme-service.mjs');
+ const isolated=syntheticDatasetRunner(run);
+ const a='-PAYMEAAAAAAAAAAAAAA',b='-PAYMEBBBBBBBBBBBBBB';
+ const actor='payme-test-admin', buyer='payme-test-buyer',buyer2='payme-test-buyer2';
+ const product=paths.product('payme-test','item');
+ const time=1800000999000;
+ await run(async tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});
+  tx.set(paths.admin(actor),true);
+  tx.set(paths.settings,{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0});
+  tx.set(product,{nomi:'Payme synthetic',narxi:1200,qoldiq:1,revision:1});
+ });
+ const make=id=>({id,raqam:234567,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov:'payme',til:'uz',platforma:'ios',items:{'payme-test':{item:{narxi:1200,soni:1}}},summa:1200,jami:1200,soni:1,yetkazishNarxi:0}});
+ const get=id=>run(tx=>tx.get(paths.order(id)));
+ const stock=async()=>(await run(tx=>tx.get(product))).qoldiq;
+ await assert.rejects(executeFirestoreOrder(isolated,'create',buyer,make(a),time),/payment-disabled/);
+ await executeFirestoreOrder(isolated,'create',buyer,make(a),time,{paymeEnabled:true});
+ await executeFirestoreOrder(isolated,'create',buyer2,make(b),time,{paymeEnabled:true});
+ assert.equal((await get(a)).order.paymentStatus,'pending');
+ assert.equal(await stock(),1);
+ await assert.rejects(executeFirestoreOrder(isolated,'change',actor,{id:a,uid:buyer,expected:'yangi',next:'tasdiqlandi'},time),/payment-transition-blocked/);
+ let tick=time;
+ const service=createPaymeService({atomic:firestorePaymeAtomic(isolated),clock:()=>tick});
+ const makeTx=(id,oid)=>({id,time,amount:120000,account:{order_id:oid}});
+ await assert.rejects(service('CheckPerformTransaction',{amount:1,account:{order_id:a}}),{code:-31001});
+ const choices=[makeTx('payme-emulator-a',a),makeTx('payme-emulator-b',b)];
+ const results=await Promise.allSettled(choices.map(p=>service('CreateTransaction',p)));
+ assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+ const pos=results.findIndex(x=>x.status==='fulfilled'),p=choices[pos],winner=p.account.order_id,owner=pos===0?buyer:buyer2;
+ assert.equal(await stock(),0);
+ assert.equal((await get(winner)).order.paymentStatus,'reserved');
+ assert.equal((await get(winner)).order.holat,'yangi');
+ assert.deepEqual(await service('CreateTransaction',p),results[pos].value);
+ await assert.rejects(executeFirestoreOrder(isolated,'change',owner,{id:winner,uid:owner,expected:'yangi',next:'bekor'},time),/payment-transition-blocked/);
+ tick++;
+ const paid=await service('PerformTransaction',{id:p.id});
+ assert.equal(paid.state,2);assert.deepEqual(await service('PerformTransaction',{id:p.id}),paid);
+ assert.equal((await get(winner)).order.paymentStatus,'paid');assert.equal(await stock(),0);
+ await assert.rejects(executeFirestoreOrder(isolated,'change',actor,{id:winner,uid:owner,expected:'tasdiqlandi',next:'bekor'},tick),/payment-transition-blocked/);
+ tick++;
+ const refunded=await service('CancelTransaction',{id:p.id,reason:1});
+ assert.equal(refunded.state,-2);assert.equal(await stock(),1);
+ assert.deepEqual(await service('CancelTransaction',{id:p.id,reason:2}),refunded);
+ assert.equal(await stock(),1);assert.equal((await get(winner)).order.paymentStatus,'refunded');
+ const statement=await service('GetStatement',{from:time,to:time});
+ assert.equal(statement.transactions.length,1);assert.equal(statement.transactions[0].id,p.id);assert.equal(statement.transactions[0].state,-2);
+});
