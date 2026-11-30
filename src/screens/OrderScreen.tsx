@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { formatDate, OrderTimeline, StatusPill } from '../components/shop/OrderBits';
@@ -17,7 +17,10 @@ import { Txt } from '../components/ui/Txt';
 import { distanceKm, formatKm, isValidLatLng, mapUrl, type LatLng } from '../domain/geo';
 import { canCustomerCancel, orderNumber, recomputeTotals, type Order } from '../domain/order';
 import { displayPhone } from '../domain/phone';
-import { useT } from '../i18n';
+import { useT, type TKey } from '../i18n';
+import { parsePaymeCheckout, parsePaymeStatus } from '../domain/paymeClient';
+import { candidateRequest, paymeTestBuild } from '../lib/orderBackend';
+import { notifyCandidateRefresh } from '../lib/candidateRefresh';
 import { confirmAsync } from '../lib/confirm';
 import { haptic } from '../lib/haptics';
 import { callPhone, openPoint } from '../lib/links';
@@ -87,6 +90,7 @@ export function OrderView({ order: o, admin }: { order: Order; admin?: React.Rea
       </Card>
     </View>
   );
+  const paymentCard = o.tolov==='payme' ? <PaymePaymentCard key={o.id} order={o} admin={!!admin}/> : null;
   const contents = (
     <View>
       <Card style={styles.gap}>
@@ -117,7 +121,7 @@ export function OrderView({ order: o, admin }: { order: Order; admin?: React.Rea
         <Info icon={o.yetkazish.turi === 'kuryer' ? 'bicycle-outline' : 'storefront-outline'} title={t('orders.delivery')}
           text={o.yetkazish.turi === 'kuryer' ? `${t('checkout.courier')}: ${o.yetkazish.manzil ?? ''}${o.yetkazish.moljal ? ` (${o.yetkazish.moljal})` : ''}` : `${t('checkout.pickup')}: ${settings.address}`} />
         {o.yetkazish.turi === 'kuryer' && point ? <DeliveryPoint point={point} admin={!!admin} /> : null}
-        <Info icon="cash-outline" title={t('orders.payment')} text={t('checkout.cash')} />
+        <Info icon="cash-outline" title={t('orders.payment')} text={o.tolov==='payme'?'Payme':t('checkout.cash')} />
         <Info icon="person-outline" title={t('checkout.contact')} text={`${o.mijoz.ism}, ${displayPhone(o.mijoz.telefon)}`} />
         {o.izoh ? <Info icon="chatbubble-ellipses-outline" title={t('checkout.comment')} text={o.izoh} /> : null}
       </Card>
@@ -130,10 +134,10 @@ export function OrderView({ order: o, admin }: { order: Order; admin?: React.Rea
       <ScrollView contentContainerStyle={[styles.body, wide && styles.bodyWide, { paddingBottom: insets.bottom + 32 }]}>
         {wide ? (
           <View style={styles.columns}>
-            <View style={styles.column}>{status}{admin}</View>
+            <View style={styles.column}>{status}{paymentCard}{admin}</View>
             <View style={styles.column}>{contents}{details}</View>
           </View>
-        ) : <>{status}{admin}{contents}{details}</>}
+        ) : <>{status}{paymentCard}{admin}{contents}{details}</>}
 
         {!admin ? (
           <View style={styles.actions}>
@@ -166,6 +170,43 @@ function DeliveryPoint({ point, admin }: { point: LatLng; admin: boolean }) {
       {admin ? <Button title={t('address.copyLink')} icon="copy-outline" variant="ghost" size="sm" onPress={copy} /> : null}
     </View>
   );
+}
+
+
+function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
+ const {t,money}=useT();
+ const actor=useUid();
+ const [busy,setBusy]=useState(false);
+ const status=order.paymentStatus;
+ const canCheck=!admin&&actor===order.uid;
+ const open=async()=>{
+  if(busy||!canCheck||!paymeTestBuild||status!=='pending')return;
+  setBusy(true);
+  try{
+   const raw=await candidateRequest<unknown>('/v1/payme/checkout',{id:order.id},order.uid);
+   const url=parsePaymeCheckout(raw,order.id,order.jami);
+   await Linking.openURL(url);
+  }catch{showToast(t('payme.error'),{kind:'error'});}
+  finally{setBusy(false);}
+ };
+ const check=async()=>{
+  if(busy||!canCheck)return;
+  setBusy(true);
+  try{
+   const raw=await candidateRequest<unknown>('/v1/payme/status',{id:order.id},order.uid);
+   const result=parsePaymeStatus(raw,order.id,order.jami);
+   showToast(t(('payme.'+result.paymentStatus) as TKey),{kind:result.paymentStatus==='paid'?'success':undefined});
+   notifyCandidateRefresh({actor:order.uid,uid:order.uid,id:order.id,inventoryMayChange:true});
+  }catch{showToast(t('payme.error'),{kind:'error'});}
+  finally{setBusy(false);}
+ };
+ return <Card style={styles.gap}>
+  <View style={styles.row}><Txt variant="h3" style={styles.flex}>{t('payme.title')}</Txt><Txt variant="bodyStrong">{money(order.jami)}</Txt></View>
+  <Txt variant="bodyStrong" color={status==='paid'?colors.success:colors.muted}>{status?t(('payme.'+status) as TKey):t('payme.error')}</Txt>
+  <Txt variant="small">{t('payme.note')}</Txt>
+  {canCheck&&paymeTestBuild&&status==='pending'?<Button title={t('payme.open')} disabled={busy} onPress={()=>void open()}/>:null}
+  {canCheck?<Button title={t('payme.check')} variant="secondary" loading={busy} disabled={busy} onPress={()=>void check()}/>:null}
+ </Card>;
 }
 
 function Info({ icon, title, text }: { icon: IconName; title: string; text: string }) {
