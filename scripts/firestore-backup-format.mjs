@@ -3,6 +3,7 @@ import {verifyRestore} from './restore-integrity.mjs';
 import {paths} from '../backend/firestore-orders.mjs';
 import {documentFields} from '../backend/firestore-rest.mjs';
 import {validateFiscalDetail,validateProductFiscal} from '../backend/payme-fiscal.mjs';
+import {validateStoredReceipts} from '../backend/payme-receipts.mjs';
 import {publicSettings} from '../backend/firestore-aux.mjs';
 import {publicBannerSnapshot} from '../backend/firestore-isolation.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -59,6 +60,7 @@ export function verifyCandidateBackup(snapshot){
    if(t.state===2)ok(t.perform_time>=t.create_time&&t.cancel_time===0&&t.reason===null);
    if(t.state===-1)ok(t.perform_time===0&&t.cancel_time>=t.create_time&&timestamp(t.reason));
    if(t.state===-2)ok(t.perform_time>=t.create_time&&t.cancel_time>=t.perform_time&&timestamp(t.reason));
+   validateStoredReceipts(t);
    paymeTransactions.set(a,t);
   }else if(collection==='n99Customers'&&parts.length===2){
    ok(paths.customer(segment(a))===path&&rec(value)&&(value.lastOrderAt===undefined||timestamp(value.lastOrderAt)));customers++;
