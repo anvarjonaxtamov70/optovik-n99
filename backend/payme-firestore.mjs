@@ -39,7 +39,7 @@ function status(entry,paymentStatus,holat,now,reserved){
  const o=entry.order;
  return {...entry,order:{...o,paymentStatus,holat,zaxira:reserved,updatedAt:now,tarix:{...o.tarix,...(holat!==o.holat?{[holat]:now}:{})}},index:{...entry.index,holat}};
 }
-export function firestorePaymeAtomic(run){
+export function firestorePaymeAtomic(run,{statement=false}={}){
  if(typeof run!=='function')throw new TypeError('transaction runner required');
  return fn=>run(async tx=>{
   const entries=new Map(),products=new Map();
@@ -101,13 +101,13 @@ export function firestorePaymeAtomic(run){
     tx.set(paths.order(id),status(e,paid?'refunded':'canceled','bekor',now,false));
    },
    listTransactions:async(from,to)=>{
-    // Staging bounded runner allows 55 query reads after its dataset marker.
+    // Dedicated read-only statement budget; legacy write transactions stay bounded.
     // Never silently return a truncated reconciliation statement.
     const filter=(op,v)=>({fieldFilter:{field:{fieldPath:'providerTime'},op,value:{integerValue:String(v)}}});
-    const rows=await tx.query({from:[{collectionId:'n99PaymeTransactions'}],where:{compositeFilter:{op:'AND',filters:[filter('GREATER_THAN_OR_EQUAL',from),filter('LESS_THAN_OR_EQUAL',to)]}},orderBy:[{field:{fieldPath:'providerTime'},direction:'ASCENDING'}],limit:55});
-    if(!Array.isArray(rows)||rows.length>=55)fail();
+    const rows=await tx.query({from:[{collectionId:'n99PaymeTransactions'}],where:{compositeFilter:{op:'AND',filters:[filter('GREATER_THAN_OR_EQUAL',from),filter('LESS_THAN_OR_EQUAL',to)]}},orderBy:[{field:{fieldPath:'providerTime'},direction:'ASCENDING'}],limit:statement?1001:55});
+    if(!Array.isArray(rows)||rows.length>=(statement?1001:55))fail();
     return rows.map(r=>{if(r.path!==txPath(r.value?.id))fail();return r.value;});
    }
   });
- });
+ },[],statement?{readOnly:true,paymeStatement:true}:undefined);
 }
