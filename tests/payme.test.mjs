@@ -208,3 +208,36 @@ test('customer status checks ledger and never issues another link for paid order
  t.amount=1;
  await assert.rejects(readPaymeCheckout(run,'owner',{id:order}),{status:503});
 });
+
+
+test('optional SetFiscalData is authenticated, separate by type, idempotent and cannot change money or stock',async()=>{
+ const f=fixture(),s=f.service;
+ const receipt={receipt_id:121,status_code:0,message:'accepted',terminal_id:'TEST',fiscal_sign:'123456789',qr_code_url:'https://example.invalid/receipt/121',date:'20261130132000'};
+ const call=(type,data=receipt,id='tx1')=>s('SetFiscalData',{id,type,fiscal_data:data});
+ await code(call('PERFORM'),-32001);
+ await s('CreateTransaction',create);
+ await code(call('PERFORM'),-32602);
+ await s('PerformTransaction',{id:'tx1'});
+ await code(call('CANCEL'),-32602);
+ const failed={receipt_id:121,status_code:5,message:'test error'};
+ assert.deepEqual(await call('PERFORM',failed),{success:true});
+ assert.deepEqual(await call('PERFORM'),{success:true});
+ const before=f.snapshot();
+ assert.deepEqual(await call('PERFORM'),{success:true});
+ assert.deepEqual(f.snapshot(),before);
+ await code(call('PERFORM',{...receipt,fiscal_sign:'changed'}),-32602);
+ await s('CancelTransaction',{id:'tx1',reason:1});
+ assert.deepEqual(await call('CANCEL',{...receipt,receipt_id:122}),{success:true});
+ const after=f.snapshot();
+ assert.equal(after.stock,1);
+ assert.equal(after.transactions.tx1.state,-2);
+ assert.equal(after.transactions.tx1.fiscal.perform_data.receipt_id,'121');
+ assert.equal(after.transactions.tx1.fiscal.cancel_data.receipt_id,'122');
+ const h=createPaymeHandler({service:s,username:'Paycom',key:'fixture-only',enabled:true,receiptsEnabled:true});
+ const request=(header=auth)=>new Request('https://example.invalid/v1/payme/merchant',{method:'POST',headers:{Authorization:header},body:JSON.stringify({method:'SetFiscalData',params:{id:'tx1',type:'PERFORM',fiscal_data:receipt}})});
+ assert.deepEqual(await (await h(request())).json(),{result:{success:true}});
+ assert.equal((await (await h(request('Basic '+btoa('Paycom:wrong')))).json()).error.code,-32504);
+ const disabled=createPaymeHandler({service:s,username:'Paycom',key:'fixture-only',enabled:true});
+ assert.equal((await (await disabled(req('SetFiscalData',{id:'tx1',type:'PERFORM',fiscal_data:receipt}))).json()).error.code,-32601);
+ assert.deepEqual(f.snapshot(),after);
+});
