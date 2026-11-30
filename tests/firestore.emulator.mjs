@@ -241,5 +241,26 @@ test('Payme checkout, atomic ledger, reservation, concurrent buyers and cancella
  assert.deepEqual(await httpStatement.json(),{result:statement,id:99});
  const httpCheck=await invoke('CheckTransaction',{id:p.id});
  assert.equal((await httpCheck.json()).result.state,-2);
+ // The unsuccessful competing order is still pending, and can now reserve the released item.
+ const loser=choices[1-pos];
+ tick+=100;
+ const abandoned={...loser,time:tick};
+ await service('CreateTransaction',abandoned);
+ assert.equal(await stock(),0);
+ const {sweepPaymeReservations}=await import('../backend/payme-expiry.mjs');
+ const {PAYME_TIMEOUT_MS}=await import('../backend/payme-service.mjs');
+ const sweep=()=>sweepPaymeReservations({runner:async()=>isolated,clock:()=>tick});
+ tick+=PAYME_TIMEOUT_MS-1;
+ assert.deepEqual(await sweep(),{scanned:0,expired:0,unchanged:0,failed:0});
+ tick++;
+ assert.deepEqual(await sweep(),{scanned:1,expired:1,unchanged:0,failed:0});
+ assert.equal(await stock(),1);
+ assert.equal((await get(abandoned.account.order_id)).order.paymentStatus,'canceled');
+ const expired=await service('CheckTransaction',{id:abandoned.id});
+ assert.equal(expired.state,-1);assert.equal(expired.reason,4);
+ assert.deepEqual(await sweep(),{scanned:0,expired:0,unchanged:0,failed:0});
+ await assert.rejects(service('PerformTransaction',{id:abandoned.id}),{code:-31008});
+ assert.equal(await stock(),1);
+
 
 });
