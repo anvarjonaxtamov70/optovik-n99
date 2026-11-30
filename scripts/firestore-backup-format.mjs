@@ -2,6 +2,7 @@
 import {verifyRestore} from './restore-integrity.mjs';
 import {paths} from '../backend/firestore-orders.mjs';
 import {documentFields} from '../backend/firestore-rest.mjs';
+import {validateFiscalDetail,validateProductFiscal} from '../backend/payme-fiscal.mjs';
 import {publicSettings} from '../backend/firestore-aux.mjs';
 import {publicBannerSnapshot} from '../backend/firestore-isolation.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
@@ -24,6 +25,7 @@ export function verifyCandidateBackup(snapshot){
   ok(typeof payload==='string'&&Buffer.byteLength(payload)<=900000);
   if(collection==='n99Categories'&&parts.length===4&&parts[2]==='products'){
    const cat=segment(a),id=segment(b);ok(paths.product(cat,id)===path&&rec(value)&&Number.isSafeInteger(value.revision??0)&&(value.revision??0)>=0&&value.qoldiq<=1000000&&value.narxi<=1000000000);
+   if(value.fiscal!==undefined)validateProductFiscal(value.fiscal);
    root.tovarlar[cat]??=map();root.tovarlar[cat][id]=value;
   }else if(collection==='n99Orders'&&parts.length===2){
    ok(paths.order(a)===path&&rec(value)&&rec(value.order)&&rec(value.index)&&typeof value.index.uid==='string');
@@ -40,9 +42,10 @@ export function verifyCandidateBackup(snapshot){
      if(s==='paid')ok(['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(o.holat)&&o.zaxira===true);
      if(s==='canceled'||s==='refunded')ok(o.holat==='bekor'&&o.zaxira===false);
     }
+    if(value.paymeFiscalDetail!==undefined)validateFiscalDetail(o,value.paymeFiscalDetail);
     paymeOrders.set(a,value);
    }else{
-    ok(value.paymeTransaction===undefined&&o.paymentStatus===undefined);
+    ok(value.paymeTransaction===undefined&&o.paymentStatus===undefined&&value.paymeFiscalDetail===undefined);
     ok(['yangi','bekor'].includes(o.holat)?o.zaxira!==true:o.zaxira===true);
    }
    ok(o.zaxira===undefined||typeof o.zaxira==='boolean');
