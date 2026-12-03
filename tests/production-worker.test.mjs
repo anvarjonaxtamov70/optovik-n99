@@ -132,3 +132,24 @@ test('Merchant RPC lifecycle and customer status agree, including duplicate canc
  assert.equal((await (await m.worker.fetch(req('/v1/payme/status',{id}),live)).json()).paymentStatus,'refunded');
  assert.equal(m.calls.filter(x=>x.endsWith(':commit')).length,3);
 });
+
+test('cash and Payme order creation remain separate and require an approved marker for online payment',async()=>{
+ const orderId='-AAAAAAAAAAAAAAAAAAA';
+ const body=tolov=>({id:orderId,raqam:123456,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov,til:'uz',platforma:'ios',items:{c:{p:{narxi:100,soni:1}}},summa:100,jami:100,soni:1,yetkazishNarxi:0}});
+ const stockSeed={[productPath]:{nomi:'Synthetic',narxi:100,qoldiq:1,revision:0},'n99Settings/shop':{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0}};
+ const cash=mock({seed:stockSeed});
+ assert.equal((await cash.worker.fetch(req('/v1/orders',body('naqd')),live)).status,200);
+ assert.equal(cash.docs.get('n99Orders/'+orderId).order.tolov,'naqd');
+ assert.equal(cash.docs.get(productPath).qoldiq,1);
+ const blocked=mock({seed:stockSeed});
+ assert.equal((await blocked.worker.fetch(req('/v1/orders',body('payme')),live)).status,503);
+ assert.equal(blocked.writes.length,0);
+ const online=mock({paymentMarker,seed:stockSeed});
+ assert.equal((await online.worker.fetch(req('/v1/orders',body('payme')),live)).status,200);
+ const entry=online.docs.get('n99Orders/'+orderId);
+ assert.equal(entry.order.tolov,'payme');
+ assert.equal(entry.order.paymentStatus,'pending');
+ assert.equal(entry.index.uid,uid);
+ assert.equal(online.docs.get(productPath).qoldiq,1);
+ assert.equal((await online.worker.fetch(req('/v1/payme/checkout',{id:orderId}),live)).status,200);
+});
