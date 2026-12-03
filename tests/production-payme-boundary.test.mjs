@@ -89,3 +89,19 @@ test('checkout origin is fixed and encodes only validated invoice parameters',()
  assert.equal(atob(live.slice('https://checkout.paycom.uz/'.length)),'m='+merchant+';ac.order_id='+id+';a=10000;l=uz');
  for(const a of [{...args,amount:0},{...args,merchantId:'bad'},{...args,id:'bad;injection'},{...args,lang:'en'}])assert.throws(()=>productionCheckoutLink(a));
 });
+
+test('draining merchant marker preserves statement access and rejects new invoices',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ const run=runner(m);
+ assert.equal(await run(tx=>tx.acceptNewPayments),false);
+ const service=createPaymeService({atomic:firestorePaymeAtomic(run)});
+ await assert.rejects(service('CheckPerformTransaction',{account:{order_id:id},amount:100}),{code:-31050});
+ assert.deepEqual(await createPaymeService({atomic:firestorePaymeAtomic(run,{statement:true})})('GetStatement',{from:1,to:2}),{transactions:[]});
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+});
+test('drain refuses a new reservation before reading the invoice',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ await assert.rejects(firestorePaymeAtomic(runner(m))(tx=>tx.reserveOrder(id,'synthetic',100,1)),{code:-31050});
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+ assert.equal(m.calls.filter(c=>c.op==='batchGet').length,1);
+});
