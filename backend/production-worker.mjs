@@ -48,7 +48,7 @@ export function createProductionWorker({fetcher=fetch,clock=Date.now}={}){
  });
  return {async fetch(request,env){
   const path=new URL(request.url).pathname;
-  if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentEnabled:false});
+  if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
   if(path===PAYME_PATH){
    if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||new URL(request.url).protocol!=='https:')return json({error:'not-found'},404);
    const deadline=clock()+24000;
