@@ -20,7 +20,7 @@ export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,
 // are provided here. Every operation rechecks the cutover marker in its transaction.
 export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
-  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||env?.N99_PAYME_MODE!=='disabled'||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
+  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||(env?.N99_PAYME_MODE!=='disabled'&&!productionPaymeEnabled(env))||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
   const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   const markerPath='n99Settings/dataset';
   return (task,initialPaths=[],options={})=>{
@@ -28,11 +28,36 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
     return run(async tx=>{
       const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
       if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
-      const guarded={...tx,set(path,value){
+      const paymentApproved=productionPaymeEnabled(env)&&productionPaymeApprovalMatches(marker,env);
+      if(options.requirePayme===true&&!paymentApproved)fail('production-payme-cutover-required');
+      // Capture the original order before domain code can mutate the object.
+      const previous=new Map();
+      const remember=(path,value)=>{if(path.startsWith('n99Orders/'))previous.set(path,value===null?null:JSON.stringify(value));return value;};
+      initialPaths.forEach((path,i)=>remember(path,initial[i]));
+      const guarded={...tx,
+        async get(path){return remember(path,await tx.get(path));},
+        async getAll(paths){const values=await tx.getAll(paths);return values.map((v,i)=>remember(paths[i],v));},
+        set(path,value){
         // Explicit business allowlist. Never modify activation, admins or payment ledger.
         const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
         if(!allowed)fail('production-write-forbidden',403);
-        if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd')fail('production-payment-disabled',409);
+        if(path.startsWith('n99Orders/')){
+          const old=previous.has(path)&&previous.get(path)!==null?JSON.parse(previous.get(path)):null;
+          if(value?.order?.tolov==='payme'){
+            if(!paymentApproved||!previous.has(path))fail('production-payment-disabled',409);
+            if(old===null){
+              if(env.N99_PRODUCTION_PAYME_ADMISSION!=='enabled'||value.order.paymentStatus!=='pending'||value.order.zaxira===true||value.paymeTransaction!==undefined||value.order.holat!=='yangi')fail('production-payment-disabled',409);
+            }else{
+              // Only fulfillment and internal notes may change outside Merchant API.
+              const protectedFields=v=>{
+                const {holat,updatedAt,tarix,adminIzoh,...order}=v.order;
+                const {holat:status,...index}=v.index;
+                return JSON.stringify({...v,order,index});
+              };
+              if(old.order?.tolov!=='payme'||protectedFields(old)!==protectedFields(value)||(old.order.holat!==value.order.holat&&(old.order.paymentStatus!=='paid'||!['tayyor','yolda','yetkazildi'].includes(value.order.holat))))fail('production-payment-transition-forbidden',409);
+            }
+          }else if(value?.order?.tolov!=='naqd'||old?.order?.tolov==='payme')fail('production-payment-disabled',409);
+        }
         return tx.set(path,value);
       }};
       return task(guarded,initialPaths.length?initial:undefined);
@@ -43,6 +68,10 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
 // Separate approval from the cash cutover; no client may select this runner.
 export function productionPaymeEnabled(env){
   return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&env?.N99_PRODUCTION_PAYME==='enabled'&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
+}
+export function productionPaymeApprovalMatches(marker,env){
+  const p=marker?.payme;
+  return p?.state==='active'&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
 }
 export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   if(!productionPaymeEnabled(env))fail('production-payme-disabled');
