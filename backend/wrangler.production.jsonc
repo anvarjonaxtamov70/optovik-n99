@@ -13,6 +13,9 @@
     "N99_PRODUCTION_WRITES": "disabled",
     "N99_PAYME_MODE": "disabled",
     "N99_SMS_ENABLED": "disabled",
-    "N99_STUDIO_ENABLED": "disabled"
+    "N99_STUDIO_ENABLED": "disabled",
+    "N99_PRODUCTION_PAYME": "disabled",
+    "N99_PAYME_FISCAL": "disabled",
+    "N99_PAYME_RECEIPTS": "disabled"
   }
 }
