@@ -19,7 +19,7 @@ export function productionCheckoutLink({merchantId,id,amount,lang}){
  if(!validMerchant(merchantId)||!validOrderId(id)||!Number.isSafeInteger(amount)||amount<=0||!['uz','ru'].includes(lang))fail('invalid-payment-config',503);
  return 'https://checkout.paycom.uz/'+btoa('m='+merchantId+';ac.order_id='+id+';a='+amount+';l='+lang);
 }
-export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalRequired=false}={}){
+export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalRequired=false,production=false}={}){
  if(!b||!validOrderId(b.id)||Object.keys(b).some(k=>k!=='id'))fail('invalid-request',400);
  if(link&&!validMerchant(merchantId))fail('payment-disabled',409);
  const path=paths.order(b.id);
@@ -45,6 +45,6 @@ export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalR
   if(!link)return result;
   if(s!=='pending')fail('payment-transition-blocked',409);
   if(fiscalRequired||entry.paymeFiscalDetail!==undefined)validateFiscalDetail(o,entry.paymeFiscalDetail);
-  return {...result,checkoutUrl:sandboxCheckoutLink({merchantId,id:b.id,amount,lang:o.til})};
+  return {...result,checkoutUrl:(production===true?productionCheckoutLink:sandboxCheckoutLink)({merchantId,id:b.id,amount,lang:o.til})};
  },[path]);
 }
