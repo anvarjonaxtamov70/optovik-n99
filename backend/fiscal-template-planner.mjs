@@ -3,7 +3,7 @@
 import {validateProductFiscal} from './payme-fiscal.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const own=(v,k)=>rec(v)&&Object.hasOwn(v,k)?v[k]:undefined;
-const id=v=>typeof v==='string'&&v.length>=1&&v.length<=128&&!/[.#$[\]/\x00-\x20\x7f]/.test(v)&&!['__proto__','constructor','prototype'].includes(v)&&!/^__.*__$/.test(v);
+const id=v=>typeof v==='string'&&v.length>=1&&v.length<=100&&!/[.#$[\]/\x00-\x20\x7f]/.test(v)&&!['__proto__','constructor','prototype'].includes(v)&&!/^__.*__$/.test(v);
 const exact=(v,keys)=>rec(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const fail=()=>{throw Error('invalid-fiscal-plan');};
 const str=(v,max)=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=max;
