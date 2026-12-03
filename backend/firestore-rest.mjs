@@ -1,6 +1,7 @@
 // Firestore REST transaction runner for the isolated staging project only.
 // No service key, client token or credentials are stored here. Never import from the app.
 const STAGING_DATABASE='projects/optovik-n99-staging/databases/(default)';
+const PRODUCTION_DATABASE='projects/optovikn99/databases/(default)';
 const fail=(message,status=503)=>{throw Object.assign(new Error(message),{status});};
 const documentPath=path=>{
   if(typeof path!=='string'||!/^n99[A-Za-z]+\/[A-Za-z0-9_%.!~*'()-]+(?:\/products\/[A-Za-z0-9_%.!~*'()-]+)?$/.test(path))fail('invalid-document-path',400);
@@ -9,13 +10,19 @@ const documentPath=path=>{
 export function firestoreRunner({token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   return makeRunner({token,deadline,fetcher,clock,onTiming,database:STAGING_DATABASE,origin:'https://firestore.googleapis.com'});
 }
+// Separate fixed production target. This adapter is read-only even if a caller
+// requests write mode; no production mutation path is introduced.
+export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  return task=>run(task,{readOnly:true});
+}
 // Explicit disposable emulator only; cannot select a remote endpoint or project.
 export function isLocalFirestoreHost(host){return host==='127.0.0.1:8080'||host==='localhost:8080';}
 export function localFirestoreRunner({host,deadline}){
   if(!isLocalFirestoreHost(host))fail('local-emulator-required');
   return makeRunner({token:'owner',deadline,fetcher:fetch,clock:Date.now,database:'projects/demo-n99-firestore/databases/(default)',origin:'http://'+host,localEmulator:true});
 }
-function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,localEmulator=false}){
+function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,localEmulator=false,rejectRedirects=false}){
   const BASE=origin+'/v1/'+database+'/documents';
   const name=path=>database+'/documents/'+path;
   if(typeof token!=='string'||!token||!Number.isSafeInteger(deadline))fail('invalid-runner');
@@ -26,7 +33,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,local
     if(ms<=0)fail('request-deadline');
     const phase={beginTransaction:'fs_begin',batchGet:'fs_read',runQuery:'fs_query',commit:'fs_commit',rollback:'fs_rollback'}[url.slice(BASE.length+1)];
     const started=performance.now();
-    try{return await fetcher(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Cache-Control':'no-store'},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(ms)});}
+    try{return await fetcher(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Cache-Control':'no-store'},...(rejectRedirects?{redirect:'error'}:{}),...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(ms)});}
     catch(error){if(error?.name==='TimeoutError'||error?.name==='AbortError')throw Object.assign(new Error('firestore-request-timeout'),{status:503,phase});throw Object.assign(new Error('firestore-network'),{status:503,phase});}
     finally{if(phase&&onTiming){try{onTiming(phase,Math.max(0,performance.now()-started));}catch{/* diagnostics must not alter transaction outcome */}}}
   }
