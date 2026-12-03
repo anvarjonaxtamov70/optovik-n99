@@ -16,11 +16,13 @@ const diagnosticPhases=new Set(['auth','runner','firestore','fs_begin','fs_read'
 const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid']);
 const headers={'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-candidate','Access-Control-Expose-Headers':'X-N99-Backend, Server-Timing'};
 const json=(value,status=200,timing)=>Response.json(value,{status,headers:timing?{...headers,'Server-Timing':timing}:headers});
-export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now}){
+export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now,production=false}){
+  const responseHeaders=production===true?{...headers,'X-N99-Backend':'firestore-production'}:headers;
+  const json=(value,status=200,timing)=>Response.json(value,{status,headers:timing?{...responseHeaders,'Server-Timing':timing}:responseHeaders});
   return {async fetch(request,env){
     const path=new URL(request.url).pathname;
-    if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'staging',backend:'firestore-candidate',enabled:enabled(env)===true});
-    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...headers,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Max-Age':'600'}});
+    if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:production===true?'production':'staging',backend:production===true?'firestore-production':'firestore-candidate',enabled:enabled(env)===true});
+    if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...responseHeaders,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Max-Age':'600'}});
     if(request.method!=='POST'||!routes.has(path))return json({error:'not-found'},404);
     if(enabled(env)!==true)return json({error:'unavailable'},503);
     const deadline=clock()+24000;
