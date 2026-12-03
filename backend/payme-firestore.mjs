@@ -72,6 +72,7 @@ export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}=
    getTransaction:id=>tx.get(txPath(id)),
    putTransaction:t=>tx.set(txPath(t.id),t),
    getInvoice:async id=>{
+    if(tx.acceptNewPayments===false)return null;
     const p=await payable(id);
     if(!p){
      const e=await entry(id);
@@ -91,6 +92,7 @@ export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}=
     return {amount:sumToTiyin(p.o.jami),payable:available,...(detail?{detail}:{})};
    },
    reserveOrder:async(id,tid,amount,now)=>{
+    if(tx.acceptNewPayments===false)fail(-31050);
     const p=await payable(id);if(!p)fail(-31008);
     if(sumToTiyin(p.o.jami)!==amount)fail(-31001);
     const {rows,values}=await inventory(id,p.o);
