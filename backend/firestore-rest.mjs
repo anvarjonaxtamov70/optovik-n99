@@ -13,13 +13,15 @@ export function firestoreRunner({token,deadline,fetcher=fetch,clock=Date.now,onT
 export function isLocalFirestoreHost(host){return host==='127.0.0.1:8080'||host==='localhost:8080';}
 export function localFirestoreRunner({host,deadline}){
   if(!isLocalFirestoreHost(host))fail('local-emulator-required');
-  return makeRunner({token:'owner',deadline,fetcher:fetch,clock:Date.now,database:'projects/demo-n99-firestore/databases/(default)',origin:'http://'+host});
+  return makeRunner({token:'owner',deadline,fetcher:fetch,clock:Date.now,database:'projects/demo-n99-firestore/databases/(default)',origin:'http://'+host,localEmulator:true});
 }
-function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
+function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,localEmulator=false}){
   const BASE=origin+'/v1/'+database+'/documents';
   const name=path=>database+'/documents/'+path;
   if(typeof token!=='string'||!token||!Number.isSafeInteger(deadline))fail('invalid-runner');
-  async function request(url,body,method='POST',cap=8000){
+  // The local emulator can hold contended locks for up to 30 seconds. Only the
+  // explicitly loopback demo runner gets extra time; remote request limits stay unchanged.
+  async function request(url,body,method='POST',cap=localEmulator?35000:8000){
     const ms=Math.min(cap,deadline-clock());
     if(ms<=0)fail('request-deadline');
     const phase={beginTransaction:'fs_begin',batchGet:'fs_read',runQuery:'fs_query',commit:'fs_commit',rollback:'fs_rollback'}[url.slice(BASE.length+1)];
@@ -121,14 +123,15 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
         const res=await request(BASE+':commit',{transaction,writes:[...writes.values()]});
         if(res.status===409){
           const detail=await res.json().catch(()=>null);
-          if(detail?.error?.status==='ABORTED'){committing=false;fail('transaction-conflict',409);}
+          if(detail?.error?.status==='ABORTED'){committing=false;throw Object.assign(new Error('transaction-conflict'),{status:409,phase:'fs_commit'});}
         }
         if(!res.ok)throw Object.assign(new Error('transaction-commit'),{status:503,phase:'fs_commit'});
         return value;
       }catch(error){
         if(transaction&&!committing){try{await request(BASE+':rollback',{transaction},'POST',1200);}catch{/* preserve original failure */}}
         if(!committing&&error?.status===409&&error.message==='transaction-conflict'){
-          if(attempt<3&&deadline-clock()>1500){await new Promise(resolve=>setTimeout(resolve,50*(2**attempt)+Math.floor(Math.random()*50)));continue;}
+          const delay=localEmulator?250*(2**attempt)+Math.floor(Math.random()*750):50*(2**attempt)+Math.floor(Math.random()*50);
+          if(attempt<3&&deadline-clock()>1500+delay){await new Promise(resolve=>setTimeout(resolve,delay));continue;}
           throw Object.assign(new Error('transaction-conflict'),{status:503,phase:error.phase});
         }
         throw error;
