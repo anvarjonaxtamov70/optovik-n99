@@ -45,7 +45,7 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       let value;
       switch(path){
         case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true,production});break;
-        case '/v1/payme/status':value=await readPaymeCheckout(run,uid,b);break;
+        case '/v1/payme/status':value=await readPaymeCheckout(run,uid,b,{fiscalRequired:fiscalRequired(env)===true});break;
         case '/v1/orders':value=await executeFirestoreOrder(run,'create',uid,b,now,{paymeEnabled:paymeEnabled(env)===true,fiscalRequired:fiscalRequired(env)===true});break;
         case '/v1/transition':value=await executeFirestoreOrder(run,'change',uid,b,now);break;
         case '/v1/abandon':value=await executeFirestoreOrder(run,'abandon',uid,b,now);break;

@@ -38,7 +38,7 @@ export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalR
    if(typeof tid!=='string'||!/^[-_A-Za-z0-9]{1,128}$/.test(tid)||/^__.*__$/.test(tid))fail('invalid-data',503);
    const t=await tx.get('n99PaymeTransactions/'+tid);
    if(!t||t.id!==tid||t.order_id!==b.id||t.amount!==amount||t.state!==states[s])fail('invalid-data',503);
-   if(t.fiscal!==undefined)fiscal=fiscalReceiptStatus(t);
+   if(t.fiscal!==undefined||((fiscalRequired||entry.paymeFiscalDetail!==undefined)&&[2,-2].includes(t.state)))fiscal=fiscalReceiptStatus(t);
    if(s==='reserved'&&(o.holat!=='yangi'||o.zaxira!==true)||s==='paid'&&(!['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(o.holat)||o.zaxira!==true)||['canceled','refunded'].includes(s)&&(o.holat!=='bekor'||o.zaxira!==false))fail('invalid-data',503);
   }
   const result={id:b.id,paymentStatus:s,amount,currency:'UZS',...(fiscal?{fiscal}:{})};
