@@ -11,7 +11,8 @@ import {planFirestoreImport} from '../backend/firestore-migration.mjs';
 import {createOrder,transition} from '../backend/staging-worker.mjs';
 const host=process.env.FIRESTORE_EMULATOR_HOST;
 if(!isLocalFirestoreHost(host))throw new Error('Local emulator required');
-const run=(task,options)=>localFirestoreRunner({host,deadline:Date.now()+30000})(task,options);
+// Local emulator lock release can take 30s per attempt; production deadlines are separate.
+const run=(task,options)=>localFirestoreRunner({host,deadline:Date.now()+150000})(task,options);
 const uid='synthetic',admin='testadmin',id='-AAAAAAAAAAAAAAAAAAA',now=1800000000000;
 const request=(key=id)=>({id:key,raqam:123456,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov:'naqd',til:'uz',platforma:'ios',items:{optika:{fara:{narxi:100,soni:1}}},summa:100,jami:100,soni:1,yetkazishNarxi:0}});
 test('local Firestore imports synthetic reserved order and continues fulfillment',async()=>{
@@ -119,7 +120,8 @@ test('parallel confirmations of the last unit cannot oversell; repeated cancella
  await Promise.all([submit(a,first),submit(b,second)]);
  const change=(uid,id,expected,next)=>executeFirestoreOrder(isolated,'change',admin,{uid,id,expected,next},now+180001);
  const out=await Promise.allSettled([change(a,first,'yangi','tasdiqlandi'),change(b,second,'yangi','tasdiqlandi')]);
- assert.equal(out.filter(x=>x.status==='fulfilled').length,1);
+ const outcomes=out.map(x=>x.status==='fulfilled'?{status:x.status}:{status:x.status,error:x.reason?.message,code:x.reason?.status,phase:x.reason?.phase});
+ assert.equal(out.filter(x=>x.status==='fulfilled').length,1,JSON.stringify(outcomes));
  const rejected=out.find(x=>x.status==='rejected');
  assert.equal(rejected.reason.message,'stock-unavailable');
  const [product,one,two]=await run(tx=>tx.getAll([productPath,paths.order(first),paths.order(second)]));
@@ -127,7 +129,8 @@ test('parallel confirmations of the last unit cannot oversell; repeated cancella
  assert.deepEqual([one.index.holat,two.index.holat].sort(),['tasdiqlandi','yangi']);
  const winner=one.index.holat==='tasdiqlandi'?[a,first]:[b,second];
  const loser=one.index.holat==='tasdiqlandi'?[b,second]:[a,first];
- await Promise.all([change(...winner,'tasdiqlandi','bekor'),change(...winner,'tasdiqlandi','bekor')]);
+ const canceled=await Promise.allSettled([change(...winner,'tasdiqlandi','bekor'),change(...winner,'tasdiqlandi','bekor')]);
+ assert.equal(canceled.filter(x=>x.status==='fulfilled').length,2,JSON.stringify(canceled.map(x=>x.status==='fulfilled'?{status:x.status}:{status:x.status,error:x.reason?.message,code:x.reason?.status,phase:x.reason?.phase})));
  const restored=await run(tx=>tx.get(productPath));
  assert.equal(restored.qoldiq,1);assert.equal(restored.revision,3);
  await change(...loser,'yangi','tasdiqlandi');
