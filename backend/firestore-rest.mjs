@@ -20,7 +20,7 @@ export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,
 // are provided here. Every operation rechecks the cutover marker in its transaction.
 export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
-  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||env?.N99_PAYME_MODE!=='disabled'||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
+  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||(env?.N99_PAYME_MODE!=='disabled'&&!productionPaymeEnabled(env))||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
   const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   const markerPath='n99Settings/dataset';
   return (task,initialPaths=[],options={})=>{
@@ -28,32 +28,38 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
     return run(async tx=>{
       const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
       if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
+      const paymentApproved=productionPaymeEnabled(env)&&productionPaymeMarkerMatches(marker,env);
+      if(options.paymentRequired===true&&!paymentApproved)fail('production-payme-cutover-required');
       const guarded={...tx,set(path,value){
         // Explicit business allowlist. Never modify activation, admins or payment ledger.
         const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
         if(!allowed)fail('production-write-forbidden',403);
-        if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd')fail('production-payment-disabled',409);
+        if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd'&&!(value?.order?.tolov==='payme'&&paymentApproved))fail('production-payment-disabled',409);
         return tx.set(path,value);
       }};
       return task(guarded,initialPaths.length?initial:undefined);
     },{readOnly:options.readOnly===true});
   };
 }
-// Merchant-only capability. Not connected to any HTTP route or deployed Worker.
+// Merchant-only capability; the trusted production entrypoint supplies authentication.
 // Separate approval from the cash cutover; no client may select this runner.
 export function productionPaymeEnabled(env){
   return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&env?.N99_PRODUCTION_PAYME==='enabled'&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
 }
+function productionPaymeMarkerMatches(marker,env){
+  const p=marker?.payme;
+  return p?.state==='active'&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
+}
 export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   if(!productionPaymeEnabled(env))fail('production-payme-disabled');
-  const release=env.N99_PRODUCTION_CUTOVER_ID,source=env.N99_PRODUCTION_SOURCE_SHA256,approval=env.N99_PRODUCTION_PAYME_APPROVAL_ID,merchant=env.N99_PAYME_MERCHANT_ID,fiscal=env.N99_PAYME_FISCAL,receipts=env.N99_PAYME_RECEIPTS;
+  const release=env.N99_PRODUCTION_CUTOVER_ID,source=env.N99_PRODUCTION_SOURCE_SHA256;
   const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   const markerPath='n99Settings/dataset';
   return (task,initialPaths=[],options={})=>{
     if(!Array.isArray(initialPaths)||initialPaths.length!==0||options.paymeStatement===true&&options.readOnly!==true)fail('invalid-production-payme-operation');
     return run(async tx=>{
-      const marker=await tx.get(markerPath),p=marker?.payme;
-      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1||p?.state!=='active'||p.approvalId!==approval||p.merchantId!==merchant||p.fiscal!==fiscal||p.receipts!==receipts)fail('production-payme-cutover-required');
+      const marker=await tx.get(markerPath);
+      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1||!productionPaymeMarkerMatches(marker,env))fail('production-payme-cutover-required');
       const allowed=path=>typeof path==='string'&&(/^n99Orders\/[-_A-Za-z0-9]{20}$/.test(path)||/^n99PaymeTransactions\/[-_A-Za-z0-9]{1,128}$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path));
       const validate=path=>{if(!allowed(path))fail('production-payme-path-forbidden',403);};
       const guarded={
