@@ -1,0 +1,9 @@
+# Production business transaction guard (not activated)
+
+The internal adapter targets the fixed production Firestore database, uses the existing bounded atomic transaction implementation, and rejects staging and Payme modes. It does not change any deployed Worker. No writer credential, public route, or marker activation mechanism is included.
+
+Every operation reads the dataset marker inside the same transaction. It requires an active cutover, Firestore authority, frozen legacy writers, matching release ID and source SHA256. An imported or verified marker alone cannot activate writes. The ordinary business adapter cannot update the marker, role documents or Payme transaction ledger, and only permits cash-order writes. It is an internal guard, not a substitute for authentication, authorization or IAM. Read-only operations cannot commit. Ambiguous commits are not automatically replayed. Explicit upstream ABORTED conflicts restart the transaction and recheck the marker.
+
+Before any activation: reconcile the fresh frozen RTDB snapshot against Firestore; independently verify all legacy writers are stopped; review permissions of a separate least-privilege writer identity; wire production authentication and domain authorization; test all business routes with the actual emulator and Worker runtime; approve cutover and rollback with the owner. Keep Payme disabled until its own production-specific ledger, fiscal, callback and reconciliation gates are complete. No active marker must be created to bypass these checks. A marker is not proof by itself that RTDB writers are frozen.
+
+Run synthetic regression tests with node --test tests/production-transaction-guard.test.mjs. Tests use mock upstream responses, not real credentials or production network. Existing staging behavior remains intact.

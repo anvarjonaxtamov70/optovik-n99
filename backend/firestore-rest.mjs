@@ -16,6 +16,29 @@ export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,
   const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   return task=>run(task,{readOnly:true});
 }
+// Internal production transaction capability. No entrypoint or writer credentials
+// are provided here. Every operation rechecks the cutover marker in its transaction.
+export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
+  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||env?.N99_PAYME_MODE!=='disabled'||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  const markerPath='n99Settings/dataset';
+  return (task,initialPaths=[],options={})=>{
+    if(!Array.isArray(initialPaths)||initialPaths.includes(markerPath)||options.paymeStatement)fail('invalid-production-operation');
+    return run(async tx=>{
+      const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
+      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
+      const guarded={...tx,set(path,value){
+        // Explicit business allowlist. Never modify activation, admins or payment ledger.
+        const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
+        if(!allowed)fail('production-write-forbidden',403);
+        if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd')fail('production-payment-disabled',409);
+        return tx.set(path,value);
+      }};
+      return task(guarded,initialPaths.length?initial:undefined);
+    },{readOnly:options.readOnly===true});
+  };
+}
 // Explicit disposable emulator only; cannot select a remote endpoint or project.
 export function isLocalFirestoreHost(host){return host==='127.0.0.1:8080'||host==='localhost:8080';}
 export function localFirestoreRunner({host,deadline}){
