@@ -21,6 +21,9 @@ const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_
 const enc=v=>b64(new TextEncoder().encode(JSON.stringify(v)));
 export async function productionWriterToken(env,deadline,{fetcher=fetch,clock=Date.now}={}){
  ok(productionWorkerEnabled(env));
+ return writerToken(env,deadline,{fetcher,clock});
+}
+async function writerToken(env,deadline,{fetcher,clock}){
  try{
   const a=JSON.parse(env.N99_PRODUCTION_WRITER_SERVICE_ACCOUNT);
   ok(a?.type==='service_account'&&a.project_id==='optovikn99'&&a.client_email===EMAIL&&typeof a.private_key_id==='string'&&a.private_key_id.length>0&&a.private_key_id.length<=128&&typeof a.private_key==='string'&&a.private_key.length<=8192);
@@ -35,6 +38,41 @@ export async function productionWriterToken(env,deadline,{fetcher=fetch,clock=Da
   ok(typeof t.access_token==='string'&&t.access_token.length>0&&t.access_token.length<=16384&&!/\s/.test(t.access_token)&&Number.isSafeInteger(t.expires_in)&&t.expires_in>0&&t.expires_in<=86400);
   return t.access_token;
  }catch{fail();}
+}
+// One short-lived, authenticated, read-only probe before cutover. No live route
+// is enabled by this code; invoke via a private Cloudflare service binding.
+const preflightPath='/internal/preflight';
+const disabledFlags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'];
+function preflightAllowed(request,env,now){
+ if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||request.method!=='GET'||new URL(request.url).protocol!=='https:')return false;
+ const secret=env.N99_PRODUCTION_PREFLIGHT_TOKEN;
+ if(typeof secret!=='string'||!/^\d{13}\.[a-f0-9]{64}$/.test(secret))return false;
+ const until=Number(secret.slice(0,13));
+ if(!Number.isSafeInteger(now)||until<=now||until-now>1800000)return false;
+ const supplied=request.headers.get('Authorization');
+ const expected='Bearer '+secret;
+ if(typeof supplied!=='string'||supplied.length!==expected.length)return false;
+ let diff=0;for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^supplied.charCodeAt(i);
+ return diff===0;
+}
+async function preflight(env,{fetcher,clock}){
+ const deadline=clock()+24000;
+ const token=await writerToken(env,deadline,{fetcher,clock});
+ const db='projects/optovikn99/databases/(default)/documents';
+ const call=async(method,body,cap=5000)=>{
+  const res=await fetcher('https://firestore.googleapis.com/v1/'+db+':'+method,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(remainingBudget(deadline,cap,clock()))});
+  ok(res.ok);return boundedJson(res,32768);
+ };
+ const {transaction}=await call('beginTransaction',{options:{readOnly:{}}});
+ ok(typeof transaction==='string'&&transaction.length>0&&transaction.length<=4096);
+ try{
+  const name=db+'/n99Settings/dataset';
+  const rows=await call('batchGet',{documents:[name],transaction});
+  ok(Array.isArray(rows)&&rows.length===1&&rows[0]?.missing===name&&!rows[0]?.found);
+  const query=await call('runQuery',{structuredQuery:{from:[{collectionId:'n99PaymeTransactions'}],limit:1},transaction});
+  ok(Array.isArray(query)&&query.length===1&&typeof query[0]?.readTime==='string'&&!query[0]?.document);
+ }finally{await call('rollback',{transaction},2000);}
+ return {auth:'PASS',transaction:'PASS',read:'PASS',query:'PASS',rollback:'PASS',dataset:'NOT IMPORTED',writes:0};
 }
 // Telegram, SMS and Studio remain disabled; merchant route is separately authenticated.
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
@@ -63,6 +101,10 @@ export function createProductionWorker({fetcher=fetch,clock=Date.now}={}){
   return result;
  },async fetch(request,env){
   const path=new URL(request.url).pathname;
+  if(path===preflightPath){
+   if(!preflightAllowed(request,env,clock()))return json({error:'not-found'},404);
+   try{return json(await preflight(env,{fetcher,clock}));}catch{return json({error:'preflight-failed'},503);}
+  }
   if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
   if(path===PAYME_PATH){
    if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||new URL(request.url).protocol!=='https:')return json({error:'not-found'},404);
