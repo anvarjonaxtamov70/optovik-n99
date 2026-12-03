@@ -105,3 +105,25 @@ test('drain refuses a new reservation before reading the invoice',async()=>{
  assert.ok(!m.calls.some(c=>c.op==='commit'));
  assert.equal(m.calls.filter(c=>c.op==='batchGet').length,1);
 });
+test('drain retains replay, perform and refund for an existing reservation',async()=>{
+ const m=mock(),run=runner(m),now=1800000000000,orderPath='n99Orders/'+id,productPath='n99Categories/c/products/p';
+ m.docs.set(productPath,{nomi:'Synthetic',narxi:100,qoldiq:1,revision:0});
+ m.docs.set(orderPath,{order:{tolov:'payme',holat:'yangi',paymentStatus:'pending',raqam:123456,jami:100,summa:100,soni:1,yetkazishNarxi:0,items:{c:{p:{narxi:100,soni:1}}},tarix:{yangi:now},zaxira:false},index:{uid:'user',holat:'yangi',raqam:123456,jami:100,createdAt:now}});
+ const service=createPaymeService({atomic:firestorePaymeAtomic(run),clock:()=>now});
+ const p={id:'t1',time:now,amount:10000,account:{order_id:id}};
+ assert.equal((await service('CheckPerformTransaction',p)).allow,true);
+ assert.equal((await service('CreateTransaction',p)).state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ m.docs.set('n99Settings/dataset',{...marker,payme:{...marker.payme,state:'draining'}});
+ await assert.rejects(service('CreateTransaction',{...p,id:'new-txn'}),{code:-31050});
+ assert.equal((await service('CheckTransaction',{id:'t1'})).state,1);
+ assert.equal((await service('CreateTransaction',p)).state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ assert.equal((await service('PerformTransaction',{id:'t1'})).state,2);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'paid');
+ assert.equal((await service('CancelTransaction',{id:'t1',reason:5})).state,-2);
+ assert.equal((await service('CancelTransaction',{id:'t1',reason:5})).state,-2);
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'refunded');
+ assert.equal(m.calls.filter(x=>x.op==='commit').length,3);
+});
