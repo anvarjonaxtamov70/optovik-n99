@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {productionPaymeEnabled,productionFirestorePaymeRunner} from '../backend/firestore-rest.mjs';
+import {productionPaymeEnabled,productionFirestorePaymeRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
 import {productionCheckoutLink,sandboxCheckoutLink} from '../backend/payme-checkout.mjs';
 import {firestorePaymeAtomic} from '../backend/payme-firestore.mjs';
 import {createPaymeService} from '../backend/payme-service.mjs';
@@ -126,4 +126,16 @@ test('drain retains replay, perform and refund for an existing reservation',asyn
  assert.equal(m.docs.get(productPath).qoldiq,1);
  assert.equal(m.docs.get(orderPath).order.paymentStatus,'refunded');
  assert.equal(m.calls.filter(x=>x.op==='commit').length,3);
+});
+
+test('business drain blocks new online orders and checkout but retains status and cash writes',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ const run=productionFirestoreBusinessRunner({env:{...env,N99_PRODUCTION_AUTH:'enabled'},token:'synthetic',deadline:Date.now()+20000,fetcher:m.fetcher});
+ let called=false;
+ await assert.rejects(run(()=>{called=true;},[],{newPayment:true}),{status:409,message:'payment-disabled'});
+ assert.equal(called,false);
+ assert.equal(await run(()=> 'status',[],{paymentRequired:true,readOnly:true}),'status');
+ await run(tx=>tx.set('n99Orders/'+id,{order:{tolov:'naqd'},index:{uid:'user',createdAt:1,holat:'yangi'}}));
+ assert.equal(m.docs.get('n99Orders/'+id).order.tolov,'naqd');
+ assert.equal(m.calls.filter(x=>x.op==='commit').length,1);
 });
