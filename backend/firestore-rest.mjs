@@ -39,6 +39,41 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
     },{readOnly:options.readOnly===true});
   };
 }
+// Merchant-only capability. Not connected to any HTTP route or deployed Worker.
+// Separate approval from the cash cutover; no client may select this runner.
+export function productionPaymeEnabled(env){
+  return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&env?.N99_PRODUCTION_PAYME==='enabled'&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
+}
+export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  if(!productionPaymeEnabled(env))fail('production-payme-disabled');
+  const release=env.N99_PRODUCTION_CUTOVER_ID,source=env.N99_PRODUCTION_SOURCE_SHA256,approval=env.N99_PRODUCTION_PAYME_APPROVAL_ID,merchant=env.N99_PAYME_MERCHANT_ID,fiscal=env.N99_PAYME_FISCAL,receipts=env.N99_PAYME_RECEIPTS;
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  const markerPath='n99Settings/dataset';
+  return (task,initialPaths=[],options={})=>{
+    if(!Array.isArray(initialPaths)||initialPaths.length!==0||options.paymeStatement===true&&options.readOnly!==true)fail('invalid-production-payme-operation');
+    return run(async tx=>{
+      const marker=await tx.get(markerPath),p=marker?.payme;
+      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1||p?.state!=='active'||p.approvalId!==approval||p.merchantId!==merchant||p.fiscal!==fiscal||p.receipts!==receipts)fail('production-payme-cutover-required');
+      const allowed=path=>typeof path==='string'&&(/^n99Orders\/[-_A-Za-z0-9]{20}$/.test(path)||/^n99PaymeTransactions\/[-_A-Za-z0-9]{1,128}$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path));
+      const validate=path=>{if(!allowed(path))fail('production-payme-path-forbidden',403);};
+      const guarded={
+        get(path){validate(path);return tx.get(path);},
+        getAll(paths){if(!Array.isArray(paths))fail('invalid-read-batch');paths.forEach(validate);return tx.getAll(paths);},
+        query(q){
+          if(options.readOnly!==true||!Array.isArray(q?.from)||q.from.length!==1||q.from[0]?.collectionId!=='n99PaymeTransactions'||q.from[0].allDescendants===true)fail('production-payme-query-forbidden',403);
+          return tx.query(q);
+        },
+        set(path,value){
+          validate(path);
+          if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='payme')fail('production-payme-order-required',409);
+          if(path.startsWith('n99PaymeTransactions/')&&value?.id!==path.split('/')[1])fail('production-payme-ledger-mismatch',409);
+          return tx.set(path,value);
+        }
+      };
+      return task(guarded);
+    },{readOnly:options.readOnly===true,paymeStatement:options.paymeStatement===true});
+  };
+}
 // Explicit disposable emulator only; cannot select a remote endpoint or project.
 export function isLocalFirestoreHost(host){return host==='127.0.0.1:8080'||host==='localhost:8080';}
 export function localFirestoreRunner({host,deadline}){

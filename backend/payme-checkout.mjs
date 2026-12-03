@@ -14,6 +14,11 @@ export function sandboxCheckoutLink({merchantId,id,amount,lang}){
  const params='m='+merchantId+';ac.order_id='+id+';a='+amount+';l='+lang;
  return 'https://test.paycom.uz/'+btoa(params);
 }
+// Internal production URL builder only; not used by the existing checkout route.
+export function productionCheckoutLink({merchantId,id,amount,lang}){
+ if(!validMerchant(merchantId)||!validOrderId(id)||!Number.isSafeInteger(amount)||amount<=0||!['uz','ru'].includes(lang))fail('invalid-payment-config',503);
+ return 'https://checkout.paycom.uz/'+btoa('m='+merchantId+';ac.order_id='+id+';a='+amount+';l='+lang);
+}
 export async function readPaymeCheckout(run,uid,b,{merchantId,link=false,fiscalRequired=false}={}){
  if(!b||!validOrderId(b.id)||Object.keys(b).some(k=>k!=='id'))fail('invalid-request',400);
  if(link&&!validMerchant(merchantId))fail('payment-disabled',409);
