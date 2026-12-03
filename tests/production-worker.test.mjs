@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {createProductionWorker,productionWriterToken,productionWorkerEnabled} from '../backend/production-worker.mjs';
+import {createProductionWorker,productionWriterToken,productionWorkerEnabled,productionPaymentsConfigured} from '../backend/production-worker.mjs';
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const jwk={...publicKey.export({format:'jwk'}),kid:'synthetic',alg:'RS256',use:'sig'};
 const clock=()=>1800000000000,now=clock()/1000;
@@ -13,7 +13,8 @@ const input=b64({alg:'RS256',kid:jwk.kid})+'.'+b64({aud:'optovikn99',iss:'https:
 const token=input+'.'+sign('RSA-SHA256',Buffer.from(input),privateKey).toString('base64url');
 const req=(path,body={},auth=token)=>new Request('https://example.test'+path,{method:'POST',headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},body:JSON.stringify(body)});
 const prefix='projects/optovikn99/databases/(default)/documents';
-function mock({active=true,admin=false}={}){
+function mock({active=true,admin=false,paymentMarker,seed={}}={}){
+ const docs=new Map(Object.entries(seed));
  const calls=[],writes=[];
  const fetcher=async(url,o)=>{
   calls.push(url);assert.equal(o.redirect,'error');
@@ -30,13 +31,13 @@ function mock({active=true,admin=false}={}){
   const b=JSON.parse(o.body);
   if(url.endsWith(':beginTransaction'))return Response.json({transaction:'tx'});
   if(url.endsWith(':batchGet'))return Response.json(b.documents.map(name=>{
-   const v=name===prefix+'/n99Settings/dataset'?{...marker,state:active?'active':'imported-not-active'}:name===prefix+'/n99Admins/'+uid?admin:null;
+   const v=name===prefix+'/n99Settings/dataset'?{...marker,state:active?'active':'imported-not-active',...(paymentMarker?{payme:paymentMarker}:{})}:name===prefix+'/n99Admins/'+uid?admin:docs.get(name.slice(prefix.length+1))??null;
    return v===null?{missing:name}:{found:{name,fields:{payload:{stringValue:JSON.stringify(v)}}}};
   }));
-  if(url.endsWith(':commit')){writes.push(...b.writes);return Response.json({});}
+  if(url.endsWith(':commit')){writes.push(...b.writes);for(const w of b.writes)docs.set(w.update.name.slice(prefix.length+1),JSON.parse(w.update.fields.payload.stringValue));return Response.json({});}
   assert.ok(url.endsWith(':rollback'));return Response.json({});
  };
- return {calls,writes,worker:createProductionWorker({fetcher,clock}),fetcher};
+ return {calls,writes,docs,worker:createProductionWorker({fetcher,clock}),fetcher};
 }
 test('default disabled, and unsupported payment and provider routes never touch network',async()=>{
  const m=mock();
@@ -71,4 +72,84 @@ test('profile update uses authenticated UID and production transaction',async()=
 test('nonadmin cannot modify settings and no commit occurs',async()=>{
  const m=mock(),r=await m.worker.fetch(req('/v1/admin/shop',{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0}),env);
  assert.equal(r.status,403);assert.equal(m.writes.length,0);
+});
+
+const merchant='d'.repeat(24),approval='c'.repeat(32),key='s'.repeat(36),id='abcdefghijklmnopqrst';
+const live={...env,N99_PAYME_MODE:'production',N99_PRODUCTION_PAYME:'enabled',N99_PRODUCTION_PAYME_APPROVAL_ID:approval,N99_PAYME_MERCHANT_ID:merchant,N99_PAYME_FISCAL:'disabled',N99_PAYME_RECEIPTS:'disabled',N99_PRODUCTION_PAYME_LOGIN:'Paycom',N99_PRODUCTION_PAYME_KEY:key};
+const paymentMarker={state:'active',approvalId:approval,merchantId:merchant,fiscal:'disabled',receipts:'disabled'};
+const orderPath='n99Orders/'+id,productPath='n99Categories/c/products/p';
+function seed(owner=uid){
+ return {[productPath]:{nomi:'Synthetic',narxi:100,qoldiq:1,revision:0},[orderPath]:{order:{tolov:'payme',til:'uz',holat:'yangi',paymentStatus:'pending',raqam:123456,jami:100,summa:100,soni:1,yetkazishNarxi:0,items:{c:{p:{narxi:100,soni:1}}},tarix:{yangi:clock()},zaxira:false},index:{uid:owner,holat:'yangi',raqam:123456,jami:100,createdAt:clock()}}};
+}
+function rpc(method,params,secret=key){
+ return new Request('https://example.test/v1/payme/merchant',{method:'POST',headers:{Authorization:'Basic '+btoa('Paycom:'+secret),'Content-Type':'text/json'},body:JSON.stringify({id:1,method,params})});
+}
+const invoice={id:'txn1',time:clock(),amount:10000,account:{order_id:id}};
+test('production merchant credentials are mandatory, and a known sandbox key is rejected',async()=>{
+ const m=mock({paymentMarker});
+ assert.equal(productionPaymentsConfigured(live),true);
+ for(const bad of [{...live,N99_PRODUCTION_PAYME_KEY:undefined,N99_PAYME_TEST_KEY:key},{...live,N99_PAYME_TEST_KEY:key},{...live,N99_PAYME_MODE:'sandbox'},env]){
+  assert.equal(productionPaymentsConfigured(bad),false);
+  assert.equal((await m.worker.fetch(rpc('CheckPerformTransaction',invoice),bad)).status,404);
+ }
+ assert.equal(m.calls.length,0);
+});
+test('wrong merchant password returns RPC authorization error before any upstream access',async()=>{
+ const m=mock({paymentMarker});
+ const r=await m.worker.fetch(rpc('CheckPerformTransaction',invoice,'wrong'),live);
+ assert.equal(r.status,200);assert.equal((await r.json()).error.code,-32504);assert.equal(m.calls.length,0);
+});
+test('cash routes survive an absent payment marker; checkout cannot bypass it',async()=>{
+ const m=mock({seed:seed()});
+ assert.equal((await m.worker.fetch(req('/v1/account/role'),live)).status,200);
+ assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id}),live)).status,503);
+ assert.equal((await (await m.worker.fetch(rpc('CreateTransaction',invoice),live)).json()).error.code,-32400);
+ assert.equal(m.writes.length,0);
+});
+test('customer checkout is owner-only, server-priced, and points to production',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ const r=await m.worker.fetch(req('/v1/payme/checkout',{id}),live);assert.equal(r.status,200);
+ const value=await r.json();assert.equal(value.amount,10000);
+ assert.equal(value.checkoutUrl,'https://checkout.paycom.uz/'+btoa('m='+merchant+';ac.order_id='+id+';a=10000;l=uz'));
+ assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id,amount:1}),live)).status,400);
+ const other=mock({paymentMarker,seed:seed('other')});
+ assert.equal((await other.worker.fetch(req('/v1/payme/checkout',{id}),live)).status,404);
+ assert.equal((await other.worker.fetch(req('/v1/payme/status',{id}),live)).status,404);
+ assert.equal(m.writes.length+other.writes.length,0);
+});
+test('Merchant RPC lifecycle and customer status agree, including duplicate cancellation',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ const call=async(method,params)=>(await (await m.worker.fetch(rpc(method,params),live)).json()).result;
+ assert.equal((await call('CheckPerformTransaction',invoice)).allow,true);
+ assert.equal((await call('CreateTransaction',invoice)).state,1);
+ assert.equal((await call('CreateTransaction',invoice)).state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ assert.equal((await call('PerformTransaction',{id:invoice.id})).state,2);
+ assert.equal((await (await m.worker.fetch(req('/v1/payme/status',{id}),live)).json()).paymentStatus,'paid');
+ assert.equal((await call('CancelTransaction',{id:invoice.id,reason:5})).state,-2);
+ assert.equal((await call('CancelTransaction',{id:invoice.id,reason:5})).state,-2);
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+ assert.equal((await (await m.worker.fetch(req('/v1/payme/status',{id}),live)).json()).paymentStatus,'refunded');
+ assert.equal(m.calls.filter(x=>x.endsWith(':commit')).length,3);
+});
+
+test('cash and Payme order creation remain separate and require an approved marker for online payment',async()=>{
+ const orderId='-AAAAAAAAAAAAAAAAAAA';
+ const body=tolov=>({id:orderId,raqam:123456,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov,til:'uz',platforma:'ios',items:{c:{p:{narxi:100,soni:1}}},summa:100,jami:100,soni:1,yetkazishNarxi:0}});
+ const stockSeed={[productPath]:{nomi:'Synthetic',narxi:100,qoldiq:1,revision:0},'n99Settings/shop':{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0}};
+ const cash=mock({seed:stockSeed});
+ assert.equal((await cash.worker.fetch(req('/v1/orders',body('naqd')),live)).status,200);
+ assert.equal(cash.docs.get('n99Orders/'+orderId).order.tolov,'naqd');
+ assert.equal(cash.docs.get(productPath).qoldiq,1);
+ const blocked=mock({seed:stockSeed});
+ assert.equal((await blocked.worker.fetch(req('/v1/orders',body('payme')),live)).status,503);
+ assert.equal(blocked.writes.length,0);
+ const online=mock({paymentMarker,seed:stockSeed});
+ assert.equal((await online.worker.fetch(req('/v1/orders',body('payme')),live)).status,200);
+ const entry=online.docs.get('n99Orders/'+orderId);
+ assert.equal(entry.order.tolov,'payme');
+ assert.equal(entry.order.paymentStatus,'pending');
+ assert.equal(entry.index.uid,uid);
+ assert.equal(online.docs.get(productPath).qoldiq,1);
+ assert.equal((await online.worker.fetch(req('/v1/payme/checkout',{id:orderId}),live)).status,200);
 });

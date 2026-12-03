@@ -1,0 +1,13 @@
+# Production Payme Worker integration
+
+This change connects the existing production transaction boundary to the trusted Worker and customer business API. It is not a deployment or activation. The committed production configuration remains disabled and has no public route. Staging and legacy RTDB remain unchanged.
+
+Customer endpoints: POST /v1/orders (Payme pending order), /v1/payme/checkout (owner only, server-computed tiyin amount, fixed checkout.paycom.uz origin), and /v1/payme/status (owner only, ledger consistency checked). The merchant endpoint POST /v1/payme/merchant is separately authenticated using the provider's Basic credentials. The production-only login and key variables are N99_PRODUCTION_PAYME_LOGIN and N99_PRODUCTION_PAYME_KEY; the code refuses a missing or malformed credential and a key equal to the configured sandbox key if present. Never copy staging credentials into these variables. The 36-character key format follows the provider documentation; verify actual assigned login/key privately before release.
+
+All production transactions still require an active cutover marker. Online orders, checkout, status and merchant transactions additionally require the independently approved payment marker matching merchant ID, fiscal mode and receipt mode. Cash operations remain independent of the payment marker in an otherwise valid production configuration. Business and merchant paths share the dedicated production writer identity and transaction store; merchant Basic credentials never enter the customer API. The root response reports configuration, not operational readiness.
+
+Tests: node --test tests/production-worker.test.mjs tests/production-payme-boundary.test.mjs tests/production-transaction-guard.test.mjs. Mock Firestore and synthetic credentials only; no real provider/network activity.
+
+Before any activation: complete real Worker/emulator integration and contention tests, validate provider endpoint and credential assignment, review Payme IP allowlisting at the edge, verify fiscal/receipt configuration with provider and accountant, complete expiry and reconciliation jobs, implement and test a drain mode that stops new checkout while servicing existing callbacks, and verify app return/polling behavior. A hard disable is not a safe normal shutdown when outstanding payments exist. Check IAM, quotas, key rotation and recovery, and obtain owner approval for the fresh source freeze, import and cutover. No live payment or migration is authorized here.
+
+Provider references: https://developer.help.paycom.uz/protokol-merchant-api/skhema-vzaimodeystviya/ and https://developer.help.paycom.uz/initsializatsiya-platezhey/otpravka-cheka-po-metodu-get/

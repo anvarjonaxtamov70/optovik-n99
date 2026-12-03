@@ -1,13 +1,20 @@
-// Production cash-only Worker composition. Disabled until explicit cutover.
+// Production business and Merchant API composition. Disabled until explicit cutover.
 import {productionIdentity,productionAuthEnabled} from './production-auth.mjs';
-import {productionFirestoreBusinessRunner} from './firestore-rest.mjs';
+import {productionFirestoreBusinessRunner,productionFirestorePaymeRunner,productionPaymeEnabled} from './firestore-rest.mjs';
+import {createPaymeHandler,PAYME_PATH} from './payme-protocol.mjs';
+import {createPaymeService} from './payme-service.mjs';
+import {firestorePaymeAtomic} from './payme-firestore.mjs';
 import {createFirestoreApi} from './firestore-api.mjs';
 import {remainingBudget,boundedJson} from './staging-worker.mjs';
 const EMAIL='n99-production-writer@optovikn99.iam.gserviceaccount.com';
 const fail=()=>{throw Object.assign(Error('production-unavailable'),{status:503});};
 const ok=v=>{if(!v)fail();};
+export function productionPaymentsConfigured(env){
+ const login=env?.N99_PRODUCTION_PAYME_LOGIN,key=env?.N99_PRODUCTION_PAYME_KEY;
+ return productionPaymeEnabled(env)&&typeof login==='string'&&/^[!-~]{1,128}$/.test(login)&&!login.includes(':')&&typeof key==='string'&&/^[!-~]{36}$/.test(key)&&key!==env.N99_PAYME_TEST_KEY;
+}
 export function productionWorkerEnabled(env){
- return productionAuthEnabled(env)&&env?.N99_PRODUCTION_HTTP==='enabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='disabled'&&env?.N99_SMS_ENABLED==='disabled'&&env?.N99_STUDIO_ENABLED==='disabled'&&/^[a-f0-9]{32}$/.test(env?.N99_PRODUCTION_CUTOVER_ID??'')&&/^[a-f0-9]{64}$/.test(env?.N99_PRODUCTION_SOURCE_SHA256??'');
+ return productionAuthEnabled(env)&&env?.N99_PRODUCTION_HTTP==='enabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&(env?.N99_PAYME_MODE==='disabled'||productionPaymeEnabled(env))&&env?.N99_SMS_ENABLED==='disabled'&&env?.N99_STUDIO_ENABLED==='disabled'&&/^[a-f0-9]{32}$/.test(env?.N99_PRODUCTION_CUTOVER_ID??'')&&/^[a-f0-9]{64}$/.test(env?.N99_PRODUCTION_SOURCE_SHA256??'');
 }
 const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const enc=v=>b64(new TextEncoder().encode(JSON.stringify(v)));
@@ -28,7 +35,7 @@ export async function productionWriterToken(env,deadline,{fetcher=fetch,clock=Da
   return t.access_token;
  }catch{fail();}
 }
-// Never dispatch Payme, Telegram, SMS or Studio routes in this composition.
+// Telegram, SMS and Studio remain disabled; merchant route is separately authenticated.
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-production','Access-Control-Allow-Origin':'*'};
 const json=(value,status=200)=>Response.json(value,{status,headers});
@@ -37,12 +44,27 @@ export function createProductionWorker({fetcher=fetch,clock=Date.now}={}){
   production:true,clock,enabled:productionWorkerEnabled,
   authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),
   runner:async(env,deadline,onTiming)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock,onTiming}),
-  paymeEnabled:()=>false,fiscalRequired:()=>false
+  paymeEnabled:productionPaymentsConfigured,fiscalRequired:env=>productionPaymentsConfigured(env)&&env.N99_PAYME_FISCAL==='enabled'
  });
  return {async fetch(request,env){
   const path=new URL(request.url).pathname;
-  if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentEnabled:false});
-  if(!routes.has(path)||!['POST','OPTIONS'].includes(request.method))return json({error:'not-found'},404);
+  if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
+  if(path===PAYME_PATH){
+   if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||new URL(request.url).protocol!=='https:')return json({error:'not-found'},404);
+   const deadline=clock()+24000;
+   return createPaymeHandler({
+    username:env.N99_PRODUCTION_PAYME_LOGIN,key:env.N99_PRODUCTION_PAYME_KEY,enabled:true,
+    receiptsEnabled:env.N99_PAYME_RECEIPTS==='enabled',
+    service:async(method,params)=>{
+     const token=await productionWriterToken(env,deadline,{fetcher,clock});
+     const run=productionFirestorePaymeRunner({env,token,deadline,fetcher,clock});
+     return createPaymeService({atomic:firestorePaymeAtomic(run,{statement:method==='GetStatement',fiscalRequired:env.N99_PAYME_FISCAL==='enabled'}),clock})(method,params);
+    }
+   })(request);
+  }
+  const paymentRoute=path==='/v1/payme/checkout'||path==='/v1/payme/status';
+  if(paymentRoute&&!productionPaymentsConfigured(env))return json({error:'not-found'},404);
+  if(!(routes.has(path)||paymentRoute)||!['POST','OPTIONS'].includes(request.method))return json({error:'not-found'},404);
   if(!productionWorkerEnabled(env))return json({error:'unavailable'},503);
   return api.fetch(request,env);
  }};

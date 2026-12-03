@@ -40,11 +40,11 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       remainingBudget(deadline,24000,clock());
       const onTiming=(name,ms)=>{if(['fs_begin','fs_read','fs_query','fs_commit','fs_rollback'].includes(name)&&Number.isFinite(ms)&&ms>=0&&timings.length<40)timings.push(name+';dur='+ms.toFixed(1));};
       const rawRun=await measure('runner',()=>runner(env,deadline,onTiming));
-      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path)}));
+      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path),...(production===true?{paymentRequired:path==='/v1/payme/checkout'||path==='/v1/payme/status'||(path==='/v1/orders'&&b.order?.tolov==='payme')}: {})}));
       const now=clock();
       let value;
       switch(path){
-        case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true});break;
+        case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true,production});break;
         case '/v1/payme/status':value=await readPaymeCheckout(run,uid,b);break;
         case '/v1/orders':value=await executeFirestoreOrder(run,'create',uid,b,now,{paymeEnabled:paymeEnabled(env)===true,fiscalRequired:fiscalRequired(env)===true});break;
         case '/v1/transition':value=await executeFirestoreOrder(run,'change',uid,b,now);break;
