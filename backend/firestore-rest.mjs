@@ -29,7 +29,8 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
       const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
       if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
       const paymentApproved=productionPaymeEnabled(env)&&productionPaymeMarkerMatches(marker,env);
-      if(options.paymentRequired===true&&!paymentApproved)fail('production-payme-cutover-required');
+      if((options.paymentRequired===true||options.newPayment===true)&&!paymentApproved)fail('production-payme-cutover-required');
+      if(options.newPayment===true&&marker.payme.state!=='active')fail('payment-disabled',409);
       const guarded={...tx,set(path,value){
         // Explicit business allowlist. Never modify activation, admins or payment ledger.
         const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
@@ -48,7 +49,7 @@ export function productionPaymeEnabled(env){
 }
 function productionPaymeMarkerMatches(marker,env){
   const p=marker?.payme;
-  return p?.state==='active'&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
+  return ['active','draining'].includes(p?.state)&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
 }
 export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   if(!productionPaymeEnabled(env))fail('production-payme-disabled');
@@ -63,6 +64,7 @@ export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch
       const allowed=path=>typeof path==='string'&&(/^n99Orders\/[-_A-Za-z0-9]{20}$/.test(path)||/^n99PaymeTransactions\/[-_A-Za-z0-9]{1,128}$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path));
       const validate=path=>{if(!allowed(path))fail('production-payme-path-forbidden',403);};
       const guarded={
+        acceptNewPayments:marker.payme.state==='active',
         get(path){validate(path);return tx.get(path);},
         getAll(paths){if(!Array.isArray(paths))fail('invalid-read-batch');paths.forEach(validate);return tx.getAll(paths);},
         query(q){

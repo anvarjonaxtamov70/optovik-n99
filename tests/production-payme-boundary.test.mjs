@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {productionPaymeEnabled,productionFirestorePaymeRunner} from '../backend/firestore-rest.mjs';
+import {productionPaymeEnabled,productionFirestorePaymeRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
 import {productionCheckoutLink,sandboxCheckoutLink} from '../backend/payme-checkout.mjs';
 import {firestorePaymeAtomic} from '../backend/payme-firestore.mjs';
 import {createPaymeService} from '../backend/payme-service.mjs';
@@ -88,4 +88,58 @@ test('checkout origin is fixed and encodes only validated invoice parameters',()
  assert.ok(live.startsWith('https://checkout.paycom.uz/'));assert.ok(sandbox.startsWith('https://test.paycom.uz/'));
  assert.equal(atob(live.slice('https://checkout.paycom.uz/'.length)),'m='+merchant+';ac.order_id='+id+';a=10000;l=uz');
  for(const a of [{...args,amount:0},{...args,merchantId:'bad'},{...args,id:'bad;injection'},{...args,lang:'en'}])assert.throws(()=>productionCheckoutLink(a));
+});
+
+test('draining merchant marker preserves statement access and rejects new invoices',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ const run=runner(m);
+ assert.equal(await run(tx=>tx.acceptNewPayments),false);
+ const service=createPaymeService({atomic:firestorePaymeAtomic(run)});
+ await assert.rejects(service('CheckPerformTransaction',{account:{order_id:id},amount:100}),{code:-31050});
+ assert.deepEqual(await createPaymeService({atomic:firestorePaymeAtomic(run,{statement:true})})('GetStatement',{from:1,to:2}),{transactions:[]});
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+});
+test('drain refuses a new reservation before reading the invoice',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ await assert.rejects(firestorePaymeAtomic(runner(m))(tx=>tx.reserveOrder(id,'synthetic',100,1)),{code:-31050});
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+ assert.equal(m.calls.filter(c=>c.op==='batchGet').length,1);
+});
+test('drain retains replay, perform and refund for an existing reservation',async()=>{
+ const m=mock(),run=runner(m),now=1800000000000,orderPath='n99Orders/'+id,productPath='n99Categories/c/products/p';
+ m.docs.set(productPath,{nomi:'Synthetic',narxi:100,qoldiq:1,revision:0});
+ m.docs.set(orderPath,{order:{tolov:'payme',holat:'yangi',paymentStatus:'pending',raqam:123456,jami:100,summa:100,soni:1,yetkazishNarxi:0,items:{c:{p:{narxi:100,soni:1}}},tarix:{yangi:now},zaxira:false},index:{uid:'user',holat:'yangi',raqam:123456,jami:100,createdAt:now}});
+ const service=createPaymeService({atomic:firestorePaymeAtomic(run),clock:()=>now});
+ const p={id:'t1',time:now,amount:10000,account:{order_id:id}};
+ assert.equal((await service('CheckPerformTransaction',p)).allow,true);
+ assert.equal((await service('CreateTransaction',p)).state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ m.docs.set('n99Settings/dataset',{...marker,payme:{...marker.payme,state:'draining'}});
+ await assert.rejects(service('CreateTransaction',{...p,id:'new-txn'}),{code:-31050});
+ assert.equal((await service('CheckTransaction',{id:'t1'})).state,1);
+ assert.equal((await service('CreateTransaction',p)).state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ assert.equal((await service('PerformTransaction',{id:'t1'})).state,2);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'paid');
+ assert.equal((await service('CancelTransaction',{id:'t1',reason:5})).state,-2);
+ assert.equal((await service('CancelTransaction',{id:'t1',reason:5})).state,-2);
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'refunded');
+ assert.equal(m.calls.filter(x=>x.op==='commit').length,3);
+});
+
+test('business drain blocks new online orders and checkout but retains status and cash writes',async()=>{
+ const m=mock({state:{...marker,payme:{...marker.payme,state:'draining'}}});
+ const run=productionFirestoreBusinessRunner({env:{...env,N99_PRODUCTION_AUTH:'enabled'},token:'synthetic',deadline:Date.now()+20000,fetcher:m.fetcher});
+ let called=false;
+ await assert.rejects(run(()=>{called=true;},[],{newPayment:true}),{status:409,message:'payment-disabled'});
+ assert.equal(called,false);
+ assert.equal(await run(()=> 'status',[],{paymentRequired:true,readOnly:true}),'status');
+ const cash={order:{tolov:'naqd',raqam:123456,holat:'yangi'},index:{uid:'user',createdAt:1,holat:'yangi',raqam:123456}};
+ await assert.rejects(run(tx=>tx.set('n99Orders/'+id,{...cash,index:{...cash.index,raqam:undefined}})),/invalid-query-field/);
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+ await run(tx=>tx.set('n99Orders/'+id,cash));
+ assert.equal(m.docs.get('n99Orders/'+id).index.raqam,123456);
+ assert.equal(m.docs.get('n99Orders/'+id).order.tolov,'naqd');
+ assert.equal(m.calls.filter(x=>x.op==='commit').length,1);
 });
