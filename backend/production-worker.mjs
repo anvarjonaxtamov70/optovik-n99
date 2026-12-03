@@ -4,6 +4,7 @@ import {productionFirestoreBusinessRunner,productionFirestorePaymeRunner,product
 import {createPaymeHandler,PAYME_PATH} from './payme-protocol.mjs';
 import {createPaymeService} from './payme-service.mjs';
 import {firestorePaymeAtomic} from './payme-firestore.mjs';
+import {sweepPaymeReservations} from './payme-expiry.mjs';
 import {createFirestoreApi} from './firestore-api.mjs';
 import {remainingBudget,boundedJson} from './staging-worker.mjs';
 const EMAIL='n99-production-writer@optovikn99.iam.gserviceaccount.com';
@@ -46,7 +47,21 @@ export function createProductionWorker({fetcher=fetch,clock=Date.now}={}){
   runner:async(env,deadline,onTiming)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock,onTiming}),
   paymeEnabled:productionPaymentsConfigured,fiscalRequired:env=>productionPaymentsConfigured(env)&&env.N99_PAYME_FISCAL==='enabled'
  });
- return {async fetch(request,env){
+ return {async scheduled(_event,env){
+  if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||env.N99_PRODUCTION_PAYME_EXPIRY!=='enabled')return;
+  // No public route. Keep production batches small and share a bounded sweep deadline.
+  const end=clock()+60000;
+  let token;
+  const result=await sweepPaymeReservations({clock,batch:2,runner:async requested=>{
+   const deadline=Math.min(requested,end);
+   if(deadline-clock()<1500)throw Error('expiry-budget-exhausted');
+   if(!token)token=await productionWriterToken(env,deadline,{fetcher,clock});
+   return productionFirestorePaymeRunner({env,token,deadline,fetcher,clock});
+  }});
+  console.info('production-payme-expiry',JSON.stringify(result));
+  if(result.failed)throw Error('production-payme-expiry-incomplete');
+  return result;
+ },async fetch(request,env){
   const path=new URL(request.url).pathname;
   if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
   if(path===PAYME_PATH){

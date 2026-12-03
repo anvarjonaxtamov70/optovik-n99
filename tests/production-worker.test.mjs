@@ -34,6 +34,16 @@ function mock({active=true,admin=false,paymentMarker,seed={}}={}){
    const v=name===prefix+'/n99Settings/dataset'?{...marker,state:active?'active':'imported-not-active',...(paymentMarker?{payme:paymentMarker}:{})}:name===prefix+'/n99Admins/'+uid?admin:docs.get(name.slice(prefix.length+1))??null;
    return v===null?{missing:name}:{found:{name,fields:{payload:{stringValue:JSON.stringify(v)}}}};
   }));
+  if(url.endsWith(':runQuery')){
+   const q=b.structuredQuery;
+   assert.deepEqual(q.from,[{collectionId:'n99PaymeTransactions'}]);
+   assert.deepEqual(q.orderBy,[{field:{fieldPath:'pendingExpiry'},direction:'ASCENDING'}]);
+   assert.equal(q.where.fieldFilter.field.fieldPath,'pendingExpiry');
+   assert.equal(q.where.fieldFilter.op,'LESS_THAN_OR_EQUAL');
+   assert.equal(q.limit,2);
+   const cutoff=Number(q.where.fieldFilter.value.integerValue);
+   return Response.json([...docs.entries()].filter(([path,t])=>path.startsWith('n99PaymeTransactions/')&&t.state===1&&t.time+43200000<=cutoff).sort((a,b)=>a[1].time-b[1].time).slice(0,q.limit).map(([path,t])=>({document:{name:prefix+'/'+path,fields:{payload:{stringValue:JSON.stringify(t)}}}})));
+  }
   if(url.endsWith(':commit')){writes.push(...b.writes);for(const w of b.writes)docs.set(w.update.name.slice(prefix.length+1),JSON.parse(w.update.fields.payload.stringValue));return Response.json({});}
   assert.ok(url.endsWith(':rollback'));return Response.json({});
  };
@@ -152,4 +162,65 @@ test('cash and Payme order creation remain separate and require an approved mark
  assert.equal(entry.index.uid,uid);
  assert.equal(online.docs.get(productPath).qoldiq,1);
  assert.equal((await online.worker.fetch(req('/v1/payme/checkout',{id:orderId}),live)).status,200);
+});
+
+const expiryEnv={...live,N99_PRODUCTION_PAYME_EXPIRY:'enabled'};
+const expiryWorker=(m,offset=43200000)=>createProductionWorker({fetcher:m.fetcher,clock:()=>clock()+offset});
+const reserve=async m=>{
+ const reply=await (await m.worker.fetch(rpc('CreateTransaction',invoice),live)).json();
+ assert.equal(reply.result.state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+};
+test('scheduled expiry is disabled by default and refuses staging or missing payment credentials',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ for(const e of [live,env,{...expiryEnv,FIREBASE_PROJECT_ID:'optovik-n99-staging'},{...expiryEnv,N99_PRODUCTION_PAYME_KEY:undefined}]){
+  assert.equal(await m.worker.scheduled({},e),undefined);
+ }
+ assert.equal(m.calls.length,0);
+});
+test('expiry preserves reservation before deadline, cancels at 12 hours and releases inventory once',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ await reserve(m);
+ assert.deepEqual(await expiryWorker(m,43199999).scheduled({},expiryEnv),{scanned:0,expired:0,unchanged:0,failed:0});
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+ const worker=expiryWorker(m);
+ assert.deepEqual(await worker.scheduled({},expiryEnv),{scanned:1,expired:1,unchanged:0,failed:0});
+ const ledger=m.docs.get('n99PaymeTransactions/'+invoice.id);
+ assert.equal(ledger.state,-1);assert.equal(ledger.reason,4);assert.equal(ledger.cancel_time,clock()+43200000);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'canceled');
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+ const count=m.writes.length;
+ assert.deepEqual(await worker.scheduled({},expiryEnv),{scanned:0,expired:0,unchanged:0,failed:0});
+ assert.equal(m.writes.length,count);assert.equal(m.docs.get(productPath).qoldiq,1);
+});
+test('expiry ignores paid transactions, including when the reservation would otherwise be overdue',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ await reserve(m);
+ const reply=await (await m.worker.fetch(rpc('PerformTransaction',{id:invoice.id}),live)).json();
+ assert.equal(reply.result.state,2);
+ const count=m.writes.length;
+ assert.deepEqual(await expiryWorker(m).scheduled({},expiryEnv),{scanned:0,expired:0,unchanged:0,failed:0});
+ assert.equal(m.writes.length,count);assert.equal(m.docs.get(productPath).qoldiq,0);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'paid');
+});
+test('expiry remains available during drain but not before approved production cutover',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ await reserve(m);
+ const drain=mock({paymentMarker:{...paymentMarker,state:'draining'},seed:Object.fromEntries(m.docs)});
+ assert.deepEqual(await expiryWorker(drain).scheduled({},expiryEnv),{scanned:1,expired:1,unchanged:0,failed:0});
+ assert.equal(drain.docs.get(productPath).qoldiq,1);
+ const blocked=mock({active:false,paymentMarker,seed:Object.fromEntries(m.docs)});
+ await assert.rejects(expiryWorker(blocked).scheduled({},expiryEnv),/production-payme-cutover-required/);
+ assert.equal(blocked.writes.length,0);
+ assert.ok(!blocked.calls.some(x=>x.endsWith(':runQuery')));
+});
+test('expiry fails visibly without partial inventory or ledger changes if reservation is inconsistent',async()=>{
+ const m=mock({paymentMarker,seed:seed()});
+ await reserve(m);
+ m.docs.delete(productPath);
+ const count=m.writes.length;
+ await assert.rejects(expiryWorker(m).scheduled({},expiryEnv),/production-payme-expiry-incomplete/);
+ assert.equal(m.writes.length,count);
+ assert.equal(m.docs.get('n99PaymeTransactions/'+invoice.id).state,1);
+ assert.equal(m.docs.get(orderPath).order.paymentStatus,'reserved');
 });

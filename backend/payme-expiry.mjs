@@ -2,7 +2,8 @@
 import {expirePaymeTransaction,PAYME_TIMEOUT_MS} from './payme-service.mjs';
 import {firestorePaymeAtomic} from './payme-firestore.mjs';
 export const EXPIRY_BATCH=8;
-export async function sweepPaymeReservations({runner,clock=Date.now}){
+export async function sweepPaymeReservations({runner,clock=Date.now,batch=EXPIRY_BATCH}){
+ if(!Number.isSafeInteger(batch)||batch<1||batch>EXPIRY_BATCH)throw new Error('Invalid sweep batch');
  const now=clock();
  if(!Number.isSafeInteger(now)||now<PAYME_TIMEOUT_MS)throw new Error('Invalid sweep clock');
  // Query only the sparse pending index. Each candidate is re-read inside its own
@@ -12,9 +13,9 @@ export async function sweepPaymeReservations({runner,clock=Date.now}){
   from:[{collectionId:'n99PaymeTransactions'}],
   where:{fieldFilter:{field:{fieldPath:'pendingExpiry'},op:'LESS_THAN_OR_EQUAL',value:{integerValue:String(now)}}},
   orderBy:[{field:{fieldPath:'pendingExpiry'},direction:'ASCENDING'}],
-  limit:EXPIRY_BATCH
+  limit:batch
  }),[],{readOnly:true});
- if(!Array.isArray(candidates)||candidates.length>EXPIRY_BATCH)throw new Error('Invalid sweep results');
+ if(!Array.isArray(candidates)||candidates.length>batch)throw new Error('Invalid sweep results');
  const summary={scanned:candidates.length,expired:0,unchanged:0,failed:0};
  const seen=new Set();
  for(const row of candidates){
