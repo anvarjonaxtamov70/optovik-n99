@@ -4,7 +4,7 @@
 // Same-account Workers and service bindings are trusted infrastructure.
 import {PAYME_PATH} from './payme-protocol.mjs';
 const allowedIPs=new Set(Array.from({length:15},(_,i)=>'185.234.113.'+(i+1)));
-const publicHost='optovik-n99-payme-gateway.anvarjonaxatamov.workers.dev';
+const publicHost='optovik-n99-payme-gateway.anvarjonaxtamov.workers.dev';
 const reject=(status=404)=>new Response(null,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 export function createPaymeGateway(){
  return {async fetch(request,env){

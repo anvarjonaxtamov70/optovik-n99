@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createPaymeGateway} from '../backend/production-payme-gateway.mjs';
 import {createProductionWorker} from '../backend/production-worker.mjs';
-const url='https://optovik-n99-payme-gateway.anvarjonaxatamov.workers.dev/v1/payme/merchant';
+const url='https://optovik-n99-payme-gateway.anvarjonaxtamov.workers.dev/v1/payme/merchant';
 const auth='Basic '+btoa('synthetic:synthetic');
 const body=JSON.stringify({id:1,method:'GetStatement',params:{from:1,to:2}});
 const request=({ip='185.234.113.1',address=url,method='POST',authorization=auth,length,extra={}}={})=>new Request(address,{method,headers:{...(ip===null?{}:{'CF-Connecting-IP':ip}),...(authorization===null?{}:{Authorization:authorization}),...(length===undefined?{}:{'Content-Length':length}),...extra},...(method==='POST'?{body}:{})});
@@ -52,4 +52,12 @@ test('even enabled gateway cannot activate disabled private backend or reach dat
  const worker=createProductionWorker({fetcher:async()=>{network++;throw Error('unexpected');}});
  const env={N99_PAYME_GATEWAY_FORWARD:'enabled',PRODUCTION:{fetch:r=>worker.fetch(r,{N99_PRODUCTION_PAYME:'disabled'})}};
  assert.equal((await gateway.fetch(request(),env)).status,404);assert.equal(network,0);
+});
+
+test('canonical Cloudflare hostname is accepted and the previous typo never forwards',async()=>{
+ const m=mock();
+ assert.equal((await gateway.fetch(request({address:'https://optovik-n99-payme-gateway.anvarjonaxatamov.workers.dev/v1/payme/merchant'}),m.env)).status,404);
+ assert.equal(m.calls.length,0);
+ assert.equal((await gateway.fetch(request({address:'https://optovik-n99-payme-gateway.anvarjonaxtamov.workers.dev/v1/payme/merchant'}),m.env)).status,200);
+ assert.equal(m.calls.length,1);
 });
