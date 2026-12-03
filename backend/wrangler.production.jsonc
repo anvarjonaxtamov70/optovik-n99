@@ -2,6 +2,7 @@
   "name": "optovik-n99-production",
   "main": "production-worker.mjs",
   "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["fetch_redirect_error"],
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
