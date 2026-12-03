@@ -135,7 +135,11 @@ test('business drain blocks new online orders and checkout but retains status an
  await assert.rejects(run(()=>{called=true;},[],{newPayment:true}),{status:409,message:'payment-disabled'});
  assert.equal(called,false);
  assert.equal(await run(()=> 'status',[],{paymentRequired:true,readOnly:true}),'status');
- await run(tx=>tx.set('n99Orders/'+id,{order:{tolov:'naqd'},index:{uid:'user',createdAt:1,holat:'yangi'}}));
+ const cash={order:{tolov:'naqd',raqam:123456,holat:'yangi'},index:{uid:'user',createdAt:1,holat:'yangi',raqam:123456}};
+ await assert.rejects(run(tx=>tx.set('n99Orders/'+id,{...cash,index:{...cash.index,raqam:undefined}})),/invalid-query-field/);
+ assert.ok(!m.calls.some(c=>c.op==='commit'));
+ await run(tx=>tx.set('n99Orders/'+id,cash));
+ assert.equal(m.docs.get('n99Orders/'+id).index.raqam,123456);
  assert.equal(m.docs.get('n99Orders/'+id).order.tolov,'naqd');
  assert.equal(m.calls.filter(x=>x.op==='commit').length,1);
 });
