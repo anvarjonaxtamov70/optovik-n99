@@ -37,6 +37,15 @@ function mock({active=true,admin=false,paymentMarker,seed={}}={}){
   if(url.endsWith(':runQuery')){
    const q=b.structuredQuery;
    assert.deepEqual(q.from,[{collectionId:'n99PaymeTransactions'}]);
+   if(q.orderBy?.[0]?.field?.fieldPath==='providerTime'){
+    assert.deepEqual(q.orderBy,[{field:{fieldPath:'providerTime'},direction:'ASCENDING'}]);
+    assert.equal(q.limit,1001);assert.equal(q.where.compositeFilter.op,'AND');
+    const [lo,hi]=q.where.compositeFilter.filters.map(x=>x.fieldFilter);
+    assert.equal(lo.field.fieldPath,'providerTime');assert.equal(hi.field.fieldPath,'providerTime');
+    assert.equal(lo.op,'GREATER_THAN_OR_EQUAL');assert.equal(hi.op,'LESS_THAN_OR_EQUAL');
+    const from=Number(lo.value.integerValue),to=Number(hi.value.integerValue);
+    return Response.json([...docs.entries()].filter(([path,t])=>path.startsWith('n99PaymeTransactions/')&&t.time>=from&&t.time<=to).sort((a,b)=>a[1].time-b[1].time).slice(0,q.limit).map(([path,t])=>({document:{name:prefix+'/'+path,fields:{payload:{stringValue:JSON.stringify(t)}}}})));
+   }
    assert.deepEqual(q.orderBy,[{field:{fieldPath:'pendingExpiry'},direction:'ASCENDING'}]);
    assert.equal(q.where.fieldFilter.field.fieldPath,'pendingExpiry');
    assert.equal(q.where.fieldFilter.op,'LESS_THAN_OR_EQUAL');
@@ -223,4 +232,75 @@ test('expiry fails visibly without partial inventory or ledger changes if reserv
  assert.equal(m.writes.length,count);
  assert.equal(m.docs.get('n99PaymeTransactions/'+invoice.id).state,1);
  assert.equal(m.docs.get(orderPath).order.paymentStatus,'reserved');
+});
+
+const fiscalEnv={...live,N99_PAYME_FISCAL:'enabled',N99_PAYME_RECEIPTS:'enabled'};
+const fiscalMarker={...paymentMarker,fiscal:'enabled',receipts:'enabled'};
+const fiscalSeed=()=>{
+ const s=seed();
+ s[orderPath].order.items.c.p.nomi='Synthetic';
+ s[orderPath].paymeFiscalDetail={receipt_type:0,items:[{title:'Synthetic',price:10000,count:1,code:'00702001001000001',package_code:'123456',vat_percent:12}]};
+ return s;
+};
+const receipt={receipt_id:'1',status_code:0,message:'accepted',terminal_id:'synthetic-terminal',fiscal_sign:'synthetic-sign',qr_code_url:'https://example.test/receipt',date:'20261203120000'};
+const resultOf=async(m,method,params,e=live,secret=key)=>(await (await m.worker.fetch(rpc(method,params,secret),e)).json());
+test('production statement is authenticated, inclusive, read-only and available while draining',async()=>{
+ const m=mock({paymentMarker,seed:seed()});await reserve(m);
+ await resultOf(m,'PerformTransaction',{id:invoice.id});
+ const d=mock({paymentMarker:{...paymentMarker,state:'draining'},seed:Object.fromEntries(m.docs)});
+ const range={from:clock(),to:clock()};
+ assert.equal((await resultOf(d,'GetStatement',range,live,'bad')).error.code,-32504);
+ assert.equal(d.calls.length,0);
+ const r=await resultOf(d,'GetStatement',range);
+ assert.equal(r.result.transactions.length,1);
+ assert.deepEqual(r.result.transactions[0],{id:invoice.id,time:clock(),amount:10000,account:{order_id:id},create_time:clock(),perform_time:clock(),cancel_time:0,transaction:invoice.id,state:2,reason:null});
+ assert.deepEqual((await resultOf(d,'GetStatement',{from:clock()+1,to:clock()+2})).result.transactions,[]);
+ assert.equal(d.writes.length,0);
+});
+test('production statement refuses overflow rather than silently dropping transactions',async()=>{
+ const entries=Object.fromEntries(Array.from({length:1001},(_,i)=>{
+  const tid='synthetic'+i;
+  return ['n99PaymeTransactions/'+tid,{id:tid,time:clock(),amount:10000,order_id:id,create_time:clock(),perform_time:0,cancel_time:0,transaction:tid,state:1,reason:null}];
+ }));
+ const m=mock({paymentMarker,seed:entries});
+ assert.equal((await resultOf(m,'GetStatement',{from:clock(),to:clock()})).error.code,-32400);
+ assert.equal(m.writes.length,0);
+});
+test('fiscal-enabled checkout and reservation refuse missing or changed price detail',async()=>{
+ for(const s of [seed(),fiscalSeed()]){
+  if(s[orderPath].paymeFiscalDetail)s[orderPath].paymeFiscalDetail.items[0].price=1;
+  const m=mock({paymentMarker:fiscalMarker,seed:s});
+  assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id}),fiscalEnv)).status,409);
+  assert.equal((await resultOf(m,'CreateTransaction',invoice,fiscalEnv)).error.code,-32400);
+  assert.equal(m.writes.length,0);assert.equal(m.docs.get(productPath).qoldiq,1);
+ }
+});
+test('production receipt callback is separate from payment and refunds, authenticates and is idempotent',async()=>{
+ const m=mock({paymentMarker:fiscalMarker,seed:fiscalSeed()});
+ const call=(method,params)=>resultOf(m,method,params,fiscalEnv);
+ const p={id:invoice.id,type:'PERFORM',fiscal_data:receipt};
+ assert.equal((await call('CheckPerformTransaction',invoice)).result.detail.items[0].price,10000);
+ assert.equal((await call('CreateTransaction',invoice)).result.state,1);
+ assert.equal((await call('SetFiscalData',p)).error.code,-32602);
+ assert.equal((await call('PerformTransaction',{id:invoice.id})).result.state,2);
+ const status=async()=>(await (await m.worker.fetch(req('/v1/payme/status',{id}),fiscalEnv)).json());
+ assert.deepEqual((await status()).fiscal,{perform:'pending'});
+ const count=m.writes.length;
+ assert.equal((await resultOf(m,'SetFiscalData',p,fiscalEnv,'bad')).error.code,-32504);
+ assert.equal(m.writes.length,count);
+ assert.equal((await call('SetFiscalData',p)).result.success,true);
+ assert.equal(m.writes.length,count+1);
+ assert.equal((await call('SetFiscalData',p)).result.success,true);
+ assert.equal(m.writes.length,count+1);
+ assert.deepEqual((await status()).fiscal,{perform:'registered'});
+ assert.equal((await call('CancelTransaction',{id:invoice.id,reason:5})).result.state,-2);
+ assert.deepEqual((await status()).fiscal,{perform:'registered',cancel:'pending'});
+ assert.equal((await call('SetFiscalData',{...p,type:'CANCEL',fiscal_data:{...receipt,receipt_id:'2'}})).result.success,true);
+ assert.deepEqual((await status()).fiscal,{perform:'registered',cancel:'registered'});
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+});
+test('production fiscal configuration must match the approved marker',async()=>{
+ const m=mock({paymentMarker,seed:fiscalSeed()});
+ assert.equal((await resultOf(m,'CheckPerformTransaction',invoice,fiscalEnv)).error.code,-32400);
+ assert.equal(m.writes.length,0);
 });
