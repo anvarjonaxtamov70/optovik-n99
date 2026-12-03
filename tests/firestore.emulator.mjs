@@ -339,3 +339,13 @@ test('studio quota reservation is atomic in local Firestore, never invokes provi
  await assert.rejects(reserveStudioAttempt(isolated,'studio-guest',at+STUDIO_QUOTA.cooldownMs),/forbidden/);
  assert.equal((await reserveStudioAttempt(isolated,a,at+STUDIO_QUOTA.cooldownMs)).remainingGlobal,18);
 });
+
+test('RTDB migration rehearsal writes create-only into a separate local namespace and checks exact fields',async()=>{
+ const {rehearseRtdb}=await import('../scripts/rtdb-firestore-rehearse.mjs');
+ const root={admins:{[admin]:true},tovarlar:{optika:{fara:{nomi:'Synthetic',narxi:100,qoldiq:2,revision:1}}},settings:{shop:{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0},private:{secret:'synthetic'}}};
+ createOrder(root,uid,request(),now);
+ const report=await rehearseRtdb(root,{host});
+ assert.equal(report.orders,1);assert.equal(report.linked,1);
+ assert.equal(report.restored,report.documents);assert.equal(report.verified,report.documents);
+ assert.equal(report.productionWrites,0);
+});
