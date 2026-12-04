@@ -60,3 +60,37 @@ test('gateway keeps IP and forward guards for the auth-only Worker; end-to-end n
  assert.equal((await (await gateway.fetch(req('185.234.113.1','Basic '+btoa(login+':wrong')),gatewayEnv)).json()).error.code,-32504);
  assert.equal(count(),0);
 });
+
+test('diagnostics report only fixed guard labels; external replies remain identical and no network is reached',async()=>{
+ const phases=[];let calls=0;
+ const worker=createProductionWorker({clock,probeDiagnostic:p=>phases.push(p),fetcher:async()=>{calls++;throw Error('network forbidden');}});
+ const cases=[
+  ['dataset',{...env,N99_DATASET:'staging'},request()],
+  ['business-flags',{...env,N99_PRODUCTION_WRITES:'enabled'},request()],
+  ['preflight-token',{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:'synthetic-sensitive'},request()],
+  ['deadline-format',{...env,N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL:''},request()],
+  ['deadline-window',{...env,N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL:String(now)},request()],
+  ['deadline-window',{...env,N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL:String(now+900001)},request()],
+  ['login-format',{...env,N99_PRODUCTION_PAYME_LOGIN:'invalid:synthetic'},request()],
+  ['key-format',{...env,N99_PRODUCTION_PAYME_KEY:'synthetic-sensitive'},request()],
+  ['sandbox-key-conflict',{...env,N99_PAYME_TEST_KEY:key},request()],
+  ['request-shape',env,request({url:'https://internal.test'+path+'?private=synthetic'})],
+  ['request-origin',env,request({url:'https://other.test'+path})]
+ ];
+ for(const [phase,e,req] of cases){
+  const res=await worker.fetch(req,e);
+  assert.equal(res.status,404);assert.deepEqual(await res.json(),{error:'not-found'});
+  assert.equal(phases.at(-1),phase);
+ }
+ const res=await worker.fetch(request(),env);
+ assert.equal((await res.json()).error.code,-32400);
+ assert.deepEqual(phases,[...cases.map(c=>c[0]),'ready']);
+ const before=phases.length;
+ assert.equal((await worker.fetch(request(),{...env,N99_PRODUCTION_PAYME_AUTH_PROBE:'disabled'})).status,404);
+ assert.equal(phases.length,before);assert.equal(calls,0);
+});
+test('diagnostic failure keeps probe closed',async()=>{
+ const worker=createProductionWorker({clock,probeDiagnostic:()=>{throw Error('logging failed');},fetcher:async()=>{throw Error('network forbidden');}});
+ const res=await worker.fetch(request(),env);
+ assert.equal(res.status,404);assert.deepEqual(await res.json(),{error:'not-found'});
+});
