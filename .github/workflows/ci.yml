@@ -1,7 +1,7 @@
 name: Mobile and rules checks
 on:
   pull_request:
-    branches: [master]
+    branches: [master, 'integration/studio-payme-staging']
   push:
     branches: [master]
 permissions:
