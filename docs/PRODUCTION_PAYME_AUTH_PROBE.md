@@ -11,3 +11,9 @@ After test or unexpected result, disable gateway forwarding first, then disable 
 Run node --test tests/production-payme-auth-probe.test.mjs (synthetic keys and mocked network only).
 
 Provider references: https://developer.help.paycom.uz/protokol-merchant-api/skhema-vzaimodeystviya/ and https://developer.help.paycom.uz/protokol-merchant-api/obschie-oshibki/
+
+## Diagnosing a 404
+
+While the short-lived probe is enabled, the Merchant route emits a fixed label with prefix `n99-payme-auth-probe`: dataset, business-flags, preflight-token, deadline-format, deadline-window, login-format, key-format, sandbox-key-conflict, request-shape, request-origin, or ready. No secret, length, URL, header or body is included by this diagnostic. The first failing guard is reported; callers still receive the same 404. When the probe is disabled no diagnostic is emitted.
+
+Use a private Service Binding and intentionally synthetic credentials only while viewing Cloudflare real-time logs (e.g. Wrangler tail). Never send real credentials while tailing; platform event metadata is separate from these application messages. Stop the tail before any real credential test. Share only the fixed label, not full event payloads. If there is no diagnostic, check active version, mode and log connection. Keep public gateway forwarding disabled. Do not relax the origin or credential checks without verified evidence and review. Disable the probe and clear the deadline after diagnosis.
