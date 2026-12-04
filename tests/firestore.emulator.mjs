@@ -401,3 +401,36 @@ test('fiscal admin API exercises real local Firestore with server-selected roles
  const current=await call('get',{id:'api-fiscal-a'});assert.equal(current.status,200);assert.equal((await current.json()).template.template.state,'approved');
  assert.equal((await call('get',{id:'api-fiscal-a'},editor,{...env,N99_FISCAL_TEMPLATES:'disabled'})).status,404);
 });
+
+test('atomic fiscal assignment in local Firestore preserves stock, detects stale preview and deduplicates retries',async()=>{
+ const {fiscalStoragePaths:p,mutateFiscalTemplate,assignFiscalTemplate}=await import('../backend/firestore-fiscal-templates.mjs');
+ const editor='fiscal-batch-editor',reviewer='fiscal-batch-reviewer',id='fiscal-batch-template',at=now+500000,cat='fiscal-batch-parts';
+ const a=paths.product(cat,'a'),b=paths.product(cat,'b');
+ const fiscal={mxik:'00000000000000001',packageCode:'0001',vatPercent:0};
+ await run(tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});
+  tx.set(paths.admin(editor),true);tx.set(paths.admin(reviewer),true);
+  tx.set(p.role(editor),{editor:true,reviewer:false});tx.set(p.role(reviewer),{editor:false,reviewer:true});
+  tx.set(a,{nomi:'Synthetic A',narxi:100,qoldiq:2,revision:1});
+  tx.set(b,{nomi:'Synthetic B',narxi:200,qoldiq:0,revision:1});
+ });
+ await mutateFiscalTemplate(run,editor,{action:'create',id,expectedRevision:null,data:{label:'Synthetic',sourceRef:'synthetic',fiscal}},at);
+ await mutateFiscalTemplate(run,reviewer,{action:'approve',id,expectedRevision:1,approvalRef:'synthetic'},at+1);
+ const request={templateId:id,expectedTemplateRevision:2,products:[{cat,id:'a',expectedName:'Synthetic A',expectedRevision:1},{cat,id:'b',expectedName:'Synthetic B',expectedRevision:1}]};
+ assert.equal((await assignFiscalTemplate(run,editor,request,at+2)).safe,true);
+ await mutateFirestoreProduct(run,editor,{action:'quick',cat,id:'b',expectedRevision:1,patch:{narxi:210}},at+3);
+ const batch={...request,batchId:'fiscal-emulator-batch'};
+ await assert.rejects(assignFiscalTemplate(run,editor,batch,at+4,{apply:true}),/fiscal-assignment-conflict/);
+ const blocked=await run(tx=>tx.getAll([a,b,p.batch(batch.batchId)]));
+ assert.equal(blocked[0].fiscal,undefined);assert.equal(blocked[1].fiscal,undefined);assert.equal(blocked[2],null);
+ const corrected={...batch,products:[request.products[0],{...request.products[1],expectedRevision:2}]};
+ const result=await assignFiscalTemplate(run,editor,corrected,at+5,{apply:true});
+ assert.equal(result.applied.length,2);
+ const committed=await run(tx=>tx.getAll([a,b,p.batch(batch.batchId)]));
+ assert.deepEqual(committed[0].fiscal,fiscal);assert.deepEqual(committed[1].fiscal,fiscal);
+ assert.equal(committed[0].qoldiq,2);assert.equal(committed[1].qoldiq,0);assert.equal(committed[1].narxi,210);
+ assert.equal(committed[0].revision,2);assert.equal(committed[1].revision,3);
+ assert.equal(committed[2].actorId,editor);
+ assert.equal((await assignFiscalTemplate(run,editor,corrected,at+6,{apply:true})).replayed,true);
+ assert.deepEqual(await run(tx=>tx.getAll([a,b,p.batch(batch.batchId)])),committed);
+});

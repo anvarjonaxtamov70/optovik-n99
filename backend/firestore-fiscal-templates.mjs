@@ -1,7 +1,7 @@
 // Server-only synthetic staging/emulator persistence. Never pass a client UID
 // or runner selected by request input. No production allowlist or routes added.
 import {paths} from './firestore-orders.mjs';
-import {createFiscalTemplate,transitionFiscalTemplate,validateFiscalTemplate} from './fiscal-template-lifecycle.mjs';
+import {createFiscalTemplate,transitionFiscalTemplate,validateFiscalTemplate,planApprovedFiscalAssignments} from './fiscal-template-lifecycle.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v,keys)=>rec(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status});};
@@ -12,6 +12,7 @@ const time=v=>Number.isSafeInteger(v)&&v>=0;
 export const fiscalStoragePaths={
  template:v=>'n99FiscalTemplates/'+id(v),
  history:(v,r)=>{ok(rev(r),'invalid-fiscal-revision');return 'n99FiscalHistory/'+id(v)+'.'+r;},
+ batch:v=>'n99FiscalAssignments/'+id(v),
  role:uid=>'n99FiscalRoles/'+paths.admin(uid).split('/')[1]
 };
 function roleValid(role){return exact(role,['editor','reviewer'])&&typeof role.editor==='boolean'&&typeof role.reviewer==='boolean';}
@@ -116,4 +117,72 @@ export async function readFiscalTemplateHistory(run,actor,templateId,revision){
   ok(saved.template.revision===revision&&saved.updatedAt<=current.updatedAt,'invalid-fiscal-history',503);
   return {...event,template:saved.template};
  },{readOnly:true});
+}
+
+ // One template and at most 20 explicit products per transaction. No catalog
+ // scan or category-wide inference. All reads happen before any writes.
+export const FISCAL_BATCH_LIMIT=20;
+function assignmentRequest(b,apply){
+ ok(exact(b,apply?['batchId','templateId','expectedTemplateRevision','products']:['templateId','expectedTemplateRevision','products']),'invalid-fiscal-request');
+ id(b.templateId);if(apply)id(b.batchId);
+ ok(rev(b.expectedTemplateRevision)&&Array.isArray(b.products)&&b.products.length>=1&&b.products.length<=FISCAL_BATCH_LIMIT,'invalid-fiscal-request');
+ const seen=new Set();
+ const products=b.products.map(p=>{
+  ok(exact(p,['cat','id','expectedName','expectedRevision'])&&typeof p.expectedName==='string'&&p.expectedName.trim()===p.expectedName&&p.expectedName.length>=1&&p.expectedName.length<=160&&Number.isSafeInteger(p.expectedRevision)&&p.expectedRevision>=0&&p.expectedRevision<Number.MAX_SAFE_INTEGER,'invalid-fiscal-request');
+  const path=paths.product(p.cat,p.id);
+  ok(!seen.has(path),'invalid-fiscal-request');seen.add(path);
+  return {cat:p.cat,id:p.id,expectedName:p.expectedName,expectedRevision:p.expectedRevision};
+ });
+ return {templateId:b.templateId,expectedTemplateRevision:b.expectedTemplateRevision,products};
+}
+export async function assignFiscalTemplate(run,actor,b,now,{apply=false}={}){
+ ok(typeof apply==='boolean'&&time(now),'invalid-fiscal-request');
+ const request=assignmentRequest(b,apply);
+ return run(async tx=>{
+  await guard(tx,actor,'editor');
+  const batchPath=apply?fiscalStoragePaths.batch(b.batchId):null;
+  if(apply){
+   const saved=await tx.get(batchPath);
+   if(saved!==null){
+    ok(exact(saved,['actorId','request','at','result'])&&saved.actorId===actor&&JSON.stringify(saved.request)===JSON.stringify(request),'fiscal-batch-conflict',409);
+    ok(time(saved.at)&&exact(saved.result,['safe','summary','applied'])&&saved.result.safe===true&&Array.isArray(saved.result.applied)&&saved.result.applied.length<=FISCAL_BATCH_LIMIT,'invalid-fiscal-storage',503);
+    return {...saved.result,replayed:true};
+   }
+  }
+  const raw=await tx.get(fiscalStoragePaths.template(request.templateId));
+  ok(raw!==null,'fiscal-template-conflict',409);
+  const current=stored(raw,request.templateId),t=current.template;
+  validatedHistory(await tx.get(fiscalStoragePaths.history(t.id,t.revision)),current);
+  ok(t.state==='approved'&&t.revision===request.expectedTemplateRevision,'fiscal-template-conflict',409);
+  const productPaths=request.products.map(p=>paths.product(p.cat,p.id));
+  const values=tx.getAll?await tx.getAll(productPaths):await Promise.all(productPaths.map(p=>tx.get(p)));
+  const root={tovarlar:Object.create(null)},byPath=new Map();
+  request.products.forEach((p,i)=>{
+   const value=values[i];byPath.set(productPaths[i],value);
+   if(value!==null){
+    root.tovarlar[p.cat]??=Object.create(null);
+    root.tovarlar[p.cat][p.id]=value;
+   }
+  });
+  let plan;
+  try{plan=planApprovedFiscalAssignments(root,[t],request.products.map(p=>({...p,templateId:t.id,expectedTemplateRevision:t.revision})));}
+  catch{fail('invalid-fiscal-request');}
+  // Preserve all existing business fields, including pricing and inventory.
+  // Invalid base product data cannot be committed via this route.
+  const invalidBase=plan.patches.some(p=>{
+   const v=byPath.get(paths.product(p.cat,p.id));
+   return !Number.isSafeInteger(v.narxi)||v.narxi<0||v.narxi>1000000000||!Number.isSafeInteger(v.qoldiq)||v.qoldiq<0||v.qoldiq>1000000||(v.updatedAt!==undefined&&(!time(v.updatedAt)||v.updatedAt>now));
+  });
+  if(invalidBase)fail('invalid-fiscal-product',409);
+  if(!apply)return {safe:plan.safe,summary:plan.summary,templateRevision:t.revision};
+  ok(plan.safe,'fiscal-assignment-conflict',409);
+  const applied=plan.patches.map(p=>({cat:p.cat,id:p.id,revision:p.expectedRevision+1}));
+  const result={safe:true,summary:plan.summary,applied};
+  for(const p of plan.patches){
+   const path=paths.product(p.cat,p.id);
+   tx.set(path,{...byPath.get(path),fiscal:p.patch.fiscal,revision:p.expectedRevision+1,updatedAt:now});
+  }
+  tx.set(batchPath,{actorId:actor,request,at:now,result});
+  return {...result,replayed:false};
+ },{readOnly:!apply});
 }

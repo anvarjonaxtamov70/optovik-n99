@@ -9,16 +9,16 @@ const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status
 import {readShop,saveShop,readRole,readProfile,saveProfile,readQuote} from './firestore-aux.mjs';
 import {listBanners,mutateBanner} from './firestore-isolation.mjs';
 import {readPaymeCheckout} from './payme-checkout.mjs';
-import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory} from './firestore-fiscal-templates.mjs';
-const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate']);
-const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'));
+import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory,assignFiscalTemplate} from './firestore-fiscal-templates.mjs';
+const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate','/v1/admin/fiscal/preview','/v1/admin/fiscal/apply']);
+const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'&&p!=='/v1/admin/fiscal/apply'));
 const fiscalAvailable=env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_DATASET==='synthetic-only'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_FISCAL_TEMPLATES==='enabled';
 const shape=(b,required,optional=[])=>rec(b)&&required.every(k=>Object.hasOwn(b,k))&&Object.keys(b).every(k=>required.includes(k)||optional.includes(k));
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner','/v1/payme/checkout','/v1/payme/status']);
 // Fixed routes, never let the client select transaction semantics.
 const readRoutes=new Set(['/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/shop/get','/v1/account/role','/v1/profile/get','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/payme/checkout','/v1/payme/status']);
 const diagnosticPhases=new Set(['auth','runner','firestore','fs_begin','fs_read','fs_query','fs_commit','fs_rollback']);
-const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid','invalid-fiscal-lifecycle','invalid-fiscal-id','invalid-fiscal-revision','invalid-fiscal-request','fiscal-template-conflict','fiscal-clock-conflict','fiscal-history-conflict']);
+const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid','invalid-fiscal-lifecycle','invalid-fiscal-id','invalid-fiscal-revision','invalid-fiscal-request','fiscal-template-conflict','fiscal-clock-conflict','fiscal-history-conflict','fiscal-batch-conflict','fiscal-assignment-conflict','invalid-fiscal-product']);
 const headers={'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-candidate','Access-Control-Expose-Headers':'X-N99-Backend, Server-Timing'};
 export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now,production=false}){
   const responseHeaders=production===true?{...headers,'X-N99-Backend':'firestore-production'}:headers;
@@ -62,6 +62,10 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
         case '/v1/admin/fiscal/history':
           if(!shape(b,['id','revision']))fail('invalid-request');
           value={history:await readFiscalTemplateHistory(fiscalRun,uid,b.id,b.revision)};break;
+        case '/v1/admin/fiscal/preview':
+          value=await assignFiscalTemplate(fiscalRun,uid,b,now);break;
+        case '/v1/admin/fiscal/apply':
+          value=await assignFiscalTemplate(fiscalRun,uid,b,now,{apply:true});break;
         case '/v1/admin/fiscal/mutate':
           value=await mutateFiscalTemplate(fiscalRun,uid,b,now);break;
         case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true,production});break;
