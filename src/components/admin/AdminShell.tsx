@@ -2,6 +2,7 @@ import { router, usePathname, type Href } from 'expo-router';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
+import { fiscalTestBuild } from '../../lib/orderBackend';
 import { useT, type TKey } from '../../i18n';
 import { adminSignOut, useAccount } from '../../state/account';
 import { useAdminOrders } from '../../state/orders';
@@ -24,6 +25,7 @@ const ITEMS: Item[] = [
   { href: '/admin/orders', match: /^\/admin\/orders?(\/|$)/, label: 'admin.orders', icon: 'receipt-outline', active: 'receipt', badge: 'fresh' },
   { href: '/admin/products', match: /^\/admin\/products?(\/|$)/, label: 'admin.products', icon: 'cube-outline', active: 'cube' },
   { href: '/admin/banners', match: /^\/admin\/banners?(\/|$)/, label: 'admin.banners', icon: 'images-outline', active: 'images' },
+  ...(fiscalTestBuild ? [{ href: '/admin/fiscal', match: /^\/admin\/fiscal(\/|$)/, label: 'fiscal.title', icon: 'receipt-outline', active: 'receipt' } as Item] : []),
   { href: '/admin/settings', match: /^\/admin\/settings(\/|$)/, label: 'admin.settings', icon: 'settings-outline', active: 'settings' },
 ];
 
