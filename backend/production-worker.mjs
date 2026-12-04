@@ -67,6 +67,20 @@ function paymeAuthProbePhase(request,env,now){
  if(url.origin!=='https://internal.test')return 'request-origin';
  return 'ready';
 }
+// Private, read-only configuration diagnostic. No credentials or credential
+// lengths are returned. The public gateway does not route this path.
+const authStatusPath='/internal/payme-auth-status';
+function paymeAuthStatus(request,env,now){
+ const url=new URL(request.url);
+ if(request.method!=='GET'||url.origin!=='https://internal.test'||url.search||request.headers.has('Authorization')||env?.FIREBASE_PROJECT_ID!=='optovikn99'||env.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||env.N99_PRODUCTION_PREFLIGHT_TOKEN||!['enabled','disabled'].includes(env.N99_PRODUCTION_PAYME_AUTH_PROBE))return null;
+ const until=env.N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL;
+ const login=env.N99_PRODUCTION_PAYME_LOGIN,key=env.N99_PRODUCTION_PAYME_KEY;
+ const deadlineFormat=typeof until==='string'&&/^\d{13}$/.test(until);
+ const deadlineValid=deadlineFormat&&Number.isSafeInteger(now)&&Number(until)>now&&Number(until)-now<=900000;
+ const loginFormat=typeof login==='string'&&/^[!-~]{1,128}$/.test(login)&&!login.includes(':');
+ const keyFormat=typeof key==='string'&&/^[!-~]{36}$/.test(key);
+ return {diagnostic:'payme-auth-status-v1',probeEnabled:env.N99_PRODUCTION_PAYME_AUTH_PROBE==='enabled',deadlineFormat,deadlineValid,loginFormat,keyFormat,sandboxKeyConflict:typeof key==='string'&&key===env.N99_PAYME_TEST_KEY,businessDisabled:true};
+}
 function preflightAllowed(request,env,now){
  if((env?.N99_PRODUCTION_PAYME_AUTH_PROBE!==undefined&&env.N99_PRODUCTION_PAYME_AUTH_PROBE!=='disabled')||env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||request.method!=='GET'||new URL(request.url).protocol!=='https:')return false;
  const secret=env.N99_PRODUCTION_PREFLIGHT_TOKEN;
@@ -138,6 +152,10 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
   return result;
  },async fetch(request,env){
   const path=new URL(request.url).pathname;
+  if(path===authStatusPath){
+   const status=paymeAuthStatus(request,env,clock());
+   return status?new Response(JSON.stringify(status),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}}):json({error:'not-found'},404);
+  }
   if(path===preflightPath){
    if(!preflightAllowed(request,env,clock()))return json({error:'not-found'},404);
    let info={phase:'start'};
