@@ -20,6 +20,8 @@ export function normalizeFiscalReceipt(v){
  if(out.status_code===0&&(!out.terminal_id||!out.fiscal_sign||!out.qr_code_url||!out.date))bad();
  return out;
 }
+// A fiscal module's successful receipt number cannot identify both sale and refund.
+const distinct=(f)=>{const a=f?.perform_data,b=f?.cancel_data;if(a?.status_code===0&&b?.status_code===0&&a.terminal_id===b.terminal_id&&a.receipt_id===b.receipt_id)bad();};
 export function validateStoredReceipts(t){
  if(t.fiscal===undefined)return;
  if(!rec(t.fiscal)||Object.keys(t.fiscal).some(k=>!['perform_data','cancel_data'].includes(k)))bad();
@@ -28,6 +30,7 @@ export function validateStoredReceipts(t){
   const n=normalizeFiscalReceipt(v);
   if(Object.keys(v).length!==keys.length||keys.some(k=>v[k]!==n[k]))bad();
  }
+ distinct(t.fiscal);
 }
 export function mergeFiscalReceipt(t,type,data){
  if(type!=='PERFORM'&&type!=='CANCEL')bad();
@@ -41,7 +44,8 @@ export function mergeFiscalReceipt(t,type,data){
   // by success only; ambiguous failure-to-failure changes require reconciliation.
   if(previous.status_code===0||next.status_code!==0)bad();
  }
- return {...t,fiscal:{...t.fiscal,[slot]:next}};
+ const fiscal={...t.fiscal,[slot]:next};distinct(fiscal);
+ return {...t,fiscal};
 }
 export function fiscalReceiptStatus(t){
  validateStoredReceipts(t);
