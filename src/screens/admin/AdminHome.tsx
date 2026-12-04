@@ -14,6 +14,7 @@ import { PressableScale } from '../../components/ui/PressableScale';
 import { Txt } from '../../components/ui/Txt';
 import { isActive } from '../../domain/order';
 import { LOW_STOCK } from '../../domain/products';
+import { fiscalTestBuild } from '../../lib/orderBackend';
 import { useT } from '../../i18n';
 import { adminSignOut, useAccount } from '../../state/account';
 import { useProducts } from '../../state/catalog';
@@ -102,6 +103,7 @@ export default function AdminHome() {
               <ListRow icon="receipt-outline" title={t('admin.orders')} value={String(orders.length)} onPress={() => openOrders()} />
               <ListRow icon="cube-outline" title={t('admin.products')} value={String(products.length)} onPress={() => router.push('/admin/products')} />
               <ListRow icon="images-outline" title={t('admin.banners')} onPress={() => router.push('/admin/banners')} />
+              {fiscalTestBuild ? <ListRow icon="receipt-outline" title={t('fiscal.title')} onPress={() => router.push('/admin/fiscal')} /> : null}
               <ListRow icon="settings-outline" title={t('admin.settings')} onPress={() => router.push('/admin/settings')} last />
             </Card>
           </View>
