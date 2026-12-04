@@ -10,15 +10,16 @@ import {readShop,saveShop,readRole,readProfile,saveProfile,readQuote} from './fi
 import {listBanners,mutateBanner} from './firestore-isolation.mjs';
 import {readPaymeCheckout} from './payme-checkout.mjs';
 import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory,assignFiscalTemplate,readFiscalRole} from './firestore-fiscal-templates.mjs';
-const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate','/v1/admin/fiscal/preview','/v1/admin/fiscal/apply','/v1/admin/fiscal/role']);
-const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'&&p!=='/v1/admin/fiscal/apply'));
+import {readFiscalManager,readFiscalRoleTarget,changeFiscalRole} from './firestore-fiscal-roles.mjs';
+const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate','/v1/admin/fiscal/preview','/v1/admin/fiscal/apply','/v1/admin/fiscal/role','/v1/admin/fiscal/manager','/v1/admin/fiscal/role-target','/v1/admin/fiscal/role-change']);
+const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'&&p!=='/v1/admin/fiscal/apply'&&p!=='/v1/admin/fiscal/role-change'));
 const fiscalAvailable=env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_DATASET==='synthetic-only'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_FISCAL_TEMPLATES==='enabled';
 const shape=(b,required,optional=[])=>rec(b)&&required.every(k=>Object.hasOwn(b,k))&&Object.keys(b).every(k=>required.includes(k)||optional.includes(k));
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner','/v1/payme/checkout','/v1/payme/status']);
 // Fixed routes, never let the client select transaction semantics.
 const readRoutes=new Set(['/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/shop/get','/v1/account/role','/v1/profile/get','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/payme/checkout','/v1/payme/status']);
 const diagnosticPhases=new Set(['auth','runner','firestore','fs_begin','fs_read','fs_query','fs_commit','fs_rollback']);
-const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid','invalid-fiscal-lifecycle','invalid-fiscal-id','invalid-fiscal-revision','invalid-fiscal-request','fiscal-template-conflict','fiscal-clock-conflict','fiscal-history-conflict','fiscal-batch-conflict','fiscal-assignment-conflict','invalid-fiscal-product']);
+const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid','invalid-fiscal-lifecycle','invalid-fiscal-id','invalid-fiscal-revision','invalid-fiscal-request','fiscal-template-conflict','fiscal-clock-conflict','fiscal-history-conflict','fiscal-batch-conflict','fiscal-assignment-conflict','invalid-fiscal-product','invalid-fiscal-role-request','fiscal-role-conflict','fiscal-direct-edit-disabled']);
 const headers={'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-candidate','Access-Control-Expose-Headers':'X-N99-Backend, Server-Timing'};
 export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now,production=false}){
   const responseHeaders=production===true?{...headers,'X-N99-Backend':'firestore-production'}:headers;
@@ -53,6 +54,13 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       // (task, initialPaths). HTTP route fixes read/write mode, never the body.
       const fiscalRun=(task)=>run(task,[]);
       switch(path){
+        case '/v1/admin/fiscal/manager':
+          if(!shape(b,[]))fail('invalid-request');
+          value=await readFiscalManager(fiscalRun,uid);break;
+        case '/v1/admin/fiscal/role-target':
+          value=await readFiscalRoleTarget(fiscalRun,uid,b);break;
+        case '/v1/admin/fiscal/role-change':
+          value=await changeFiscalRole(fiscalRun,uid,b,now);break;
         case '/v1/admin/fiscal/role':
           if(!shape(b,[]))fail('invalid-request');
           value=await readFiscalRole(fiscalRun,uid);break;
@@ -80,7 +88,10 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
         case '/v1/orders/list':value=await listFirestoreOrders(run,uid,{limit:b.limit,cursor:b.cursor,admin:false});break;
         case '/v1/admin/orders/list':value=await listFirestoreOrders(run,uid,{limit:b.limit,cursor:b.cursor,admin:true});break;
         case '/v1/orders/get':value={order:await readFirestoreOrder(run,uid,b.id,b.uid)};break;
-        case '/v1/admin/product':value=await mutateFirestoreProduct(run,uid,b,now);break;
+        case '/v1/admin/product':
+          // No direct fiscal metadata overwrite/removal while reviewed templates are enabled.
+          if(fiscalAvailable(env)&&rec(b.patch)&&Object.hasOwn(b.patch,'fiscal'))fail('fiscal-direct-edit-disabled',403);
+          value=await mutateFirestoreProduct(run,uid,b,now);break;
         case '/v1/admin/note':value=await saveFirestoreOrderNote(run,uid,b);break;
         case '/v1/admin/delivery':value=await updateFirestoreDelivery(run,uid,b);break;
         case '/v1/shop/get':value={settings:await readShop(run)};break;
