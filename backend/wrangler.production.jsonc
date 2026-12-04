@@ -16,6 +16,8 @@
     "N99_SMS_ENABLED": "disabled",
     "N99_STUDIO_ENABLED": "disabled",
     "N99_PRODUCTION_PAYME": "disabled",
+    "N99_PRODUCTION_PAYME_AUTH_PROBE": "disabled",
+    "N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL": "",
     "N99_PAYME_FISCAL": "disabled",
     "N99_PAYME_RECEIPTS": "disabled",
     "N99_PRODUCTION_PAYME_EXPIRY": "disabled"
