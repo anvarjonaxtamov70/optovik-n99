@@ -94,3 +94,32 @@ test('diagnostic failure keeps probe closed',async()=>{
  const res=await worker.fetch(request(),env);
  assert.equal(res.status,404);assert.deepEqual(await res.json(),{error:'not-found'});
 });
+
+test('private status reports configuration booleans even when probe is off, with no credential material or network',async()=>{
+ const {worker,count}=setup();
+ const url='https://internal.test/internal/payme-auth-status';
+ const off={...env,N99_PRODUCTION_PAYME_AUTH_PROBE:'disabled',N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL:''};
+ const res=await worker.fetch(new Request(url),off);
+ assert.equal(res.status,200);assert.equal(res.headers.get('Cache-Control'),'no-store');
+ assert.deepEqual(await res.json(),{diagnostic:'payme-auth-status-v1',probeEnabled:false,deadlineFormat:false,deadlineValid:false,loginFormat:true,keyFormat:true,sandboxKeyConflict:false,businessDisabled:true});
+ const active=await (await worker.fetch(new Request(url),env)).json();
+ assert.equal(active.probeEnabled,true);assert.equal(active.deadlineValid,true);
+ const malformed=await (await worker.fetch(new Request(url),{...off,N99_PRODUCTION_PAYME_KEY:'private-value',N99_PRODUCTION_PAYME_LOGIN:'bad:login'})).json();
+ assert.equal(malformed.keyFormat,false);assert.equal(malformed.loginFormat,false);
+ const conflict=await (await worker.fetch(new Request(url),{...off,N99_PAYME_TEST_KEY:key})).json();
+ assert.equal(conflict.sandboxKeyConflict,true);assert.equal(count(),0);
+});
+test('private status is blocked outside the trusted origin and with any live flag or preflight token',async()=>{
+ const {worker,count}=setup();
+ const url='https://internal.test/internal/payme-auth-status';
+ for(const req of [new Request(url+'?x=1'),new Request(url,{method:'POST'}),new Request(url,{headers:{Authorization:'Basic synthetic'}}),new Request(url.replace('https:','http:')),new Request(url.replace('internal.test','external.test'))]){
+  assert.equal((await worker.fetch(req,env)).status,404);
+ }
+ for(const e of [{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:'set'},{...env,N99_DATASET:'staging'},{...env,FIREBASE_PROJECT_ID:'staging'},{...env,N99_PRODUCTION_PAYME_AUTH_PROBE:'invalid'},...Object.entries(c.vars).filter(([k,v])=>v==='disabled'&&k!=='N99_PRODUCTION_PAYME_AUTH_PROBE').map(([k])=>({...env,[k]:'enabled'}))]){
+  assert.equal((await worker.fetch(new Request(url),e)).status,404);
+ }
+ const gateway=createPaymeGateway();
+ let forwarded=0;
+ const res=await gateway.fetch(new Request('https://optovik-n99-payme-gateway.anvarjonaxtamov.workers.dev/internal/payme-auth-status',{method:'POST',headers:{'CF-Connecting-IP':'185.234.113.1',Authorization:auth},body:'{}'}),{N99_PAYME_GATEWAY_FORWARD:'enabled',PRODUCTION:{fetch:async()=>{forwarded++;return new Response('unexpected');}}});
+ assert.equal(res.status,404);assert.equal(forwarded,0);assert.equal(count(),0);
+});
