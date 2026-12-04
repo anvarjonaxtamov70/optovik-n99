@@ -6,7 +6,7 @@ import { parsePendingBatch, type Batch } from '../domain/fiscalAdmin';
 export * from '../domain/fiscalAdmin';
 
 export function fiscalId(){const key=push(ref(db,'fiscal-local-id')).key;if(!key)throw Error('ID unavailable');return key;}
-type Route='role'|'list'|'get'|'history'|'mutate'|'preview'|'apply';
+type Route='role'|'list'|'get'|'history'|'mutate'|'preview'|'apply'|'manager'|'role-target'|'role-change';
 export function fiscalRequest<T>(route:Route,body:unknown,uid:string){
  if(!fiscalTestBuild)throw Error('Fiscal test disabled');
  return candidateRequest<T>(`/v1/admin/fiscal/${route}`,body,uid);
