@@ -374,3 +374,30 @@ test('fiscal template storage persists independent approvals and immutable histo
  await run(tx=>tx.set(p.role(reviewer),{editor:false,reviewer:false}));
  await assert.rejects(readFiscalTemplate(run,reviewer,id),/forbidden/);
 });
+
+test('fiscal admin API exercises real local Firestore with server-selected roles and pagination',async()=>{
+ const {fiscalStoragePaths:p}=await import('../backend/firestore-fiscal-templates.mjs');
+ const editor='fiscal-api-editor',reviewer='fiscal-api-reviewer',at=now+450000;
+ await run(tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});
+  tx.set(paths.admin(editor),true);tx.set(paths.admin(reviewer),true);
+  tx.set(p.role(editor),{editor:true,reviewer:false});tx.set(p.role(reviewer),{editor:false,reviewer:true});
+ });
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_DATASET:'synthetic-only',N99_FIRESTORE_CANDIDATE:'enabled',N99_FISCAL_TEMPLATES:'enabled'};
+ // The identity stub and runner are restricted to the disposable local test.
+ const api=createFirestoreApi({enabled:()=>true,authenticate:async req=>req.headers.get('Authorization'),runner:async()=>syntheticDatasetRunner(run),clock:()=>at});
+ const call=(action,body={},actor=editor,e=env)=>api.fetch(new Request('https://example.test/v1/admin/fiscal/'+action,{method:'POST',headers:{Authorization:actor,'Content-Type':'application/json'},body:JSON.stringify(body)}),e);
+ const data={label:'Synthetic API part',sourceRef:'synthetic',fiscal:{mxik:'00000000000000001',packageCode:'0001',vatPercent:0}};
+ for(const id of ['api-fiscal-a','api-fiscal-b']){
+  const created=await call('mutate',{action:'create',id,expectedRevision:null,data});assert.equal(created.status,200);
+ }
+ assert.equal((await call('list',{},'fiscal-api-guest')).status,403);
+ const approve={action:'approve',id:'api-fiscal-a',expectedRevision:1,approvalRef:'synthetic-review'};
+ assert.equal((await call('mutate',approve,reviewer)).status,200);
+ const first=await call('list',{limit:1});assert.equal(first.status,200);
+ const page=await first.json();assert.equal(page.items[0].template.id,'api-fiscal-a');assert.equal(page.next,'api-fiscal-a');
+ const second=await call('list',{limit:1,cursor:page.next});assert.equal(second.status,200);assert.equal((await second.json()).items[0].template.id,'api-fiscal-b');
+ const past=await call('history',{id:'api-fiscal-a',revision:1});assert.equal(past.status,200);assert.equal((await past.json()).history.template.state,'draft');
+ const current=await call('get',{id:'api-fiscal-a'});assert.equal(current.status,200);assert.equal((await current.json()).template.template.state,'approved');
+ assert.equal((await call('get',{id:'api-fiscal-a'},editor,{...env,N99_FISCAL_TEMPLATES:'disabled'})).status,404);
+});
