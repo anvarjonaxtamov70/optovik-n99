@@ -15,3 +15,11 @@ Next phases: authenticated template storage with approval lifecycle; admin inter
 Use the official national catalog https://tasnif.soliq.uz/ and the merchant's accountant-approved classifications. Payme Merchant API fiscal item fields are documented at https://developer.help.paycom.uz/metody-merchant-api/checktransaction/; receipt callbacks at https://developer.help.paycom.uz/metody-merchant-api/setfiscaldata/. Verify each product's classification, package, applicable VAT and any required marking or other attributes before approving a template. A similar product name alone is not sufficient. Do not infer the merchant's tax status or use sample codes/rates in production. This offline phase intentionally does not implement a catalog connector or write API.
 
 Rebased in substance from PR #38 by transferring its three files onto the current integration base; earlier Payme hardening and diagnostics remain intact. No runtime flags or production data changed.
+
+## Phase 2: versioned review lifecycle (offline)
+
+The pure lifecycle module creates drafts with a classification source reference, allows an independent reviewer identifier to approve a specific revision with an approval reference, invalidates approval on any revision, and makes retirement terminal. Assignment previews require both the current approved template revision and existing product revision. Existing fiscal conflicts still block all patches. No inferred bulk classification.
+
+The actor identifiers are inputs to a pure model, not authentication. A future server adapter must derive them from authenticated identities, authorize editor/reviewer roles, enforce distinct actors, persist transitions atomically with revision preconditions, and retain audit history. Reference strings do not prove official classification or actual approval. The module is not wired to runtime, storage, UI, payment processing or any write endpoint. A preview is not authorization to apply. Before applying, re-read both product and template revisions in a bounded transaction. Retiring a template does not alter historical receipts or already assigned product data. Review and correct affected products separately.
+
+Run node --test tests/fiscal-template-lifecycle.test.mjs (six synthetic tests). No actual MXIK codes or VAT defaults are assigned.
