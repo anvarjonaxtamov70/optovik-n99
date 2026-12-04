@@ -9,11 +9,16 @@ const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status
 import {readShop,saveShop,readRole,readProfile,saveProfile,readQuote} from './firestore-aux.mjs';
 import {listBanners,mutateBanner} from './firestore-isolation.mjs';
 import {readPaymeCheckout} from './payme-checkout.mjs';
+import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory} from './firestore-fiscal-templates.mjs';
+const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate']);
+const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'));
+const fiscalAvailable=env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_DATASET==='synthetic-only'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_FISCAL_TEMPLATES==='enabled';
+const shape=(b,required,optional=[])=>rec(b)&&required.every(k=>Object.hasOwn(b,k))&&Object.keys(b).every(k=>required.includes(k)||optional.includes(k));
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner','/v1/payme/checkout','/v1/payme/status']);
 // Fixed routes, never let the client select transaction semantics.
 const readRoutes=new Set(['/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/shop/get','/v1/account/role','/v1/profile/get','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/payme/checkout','/v1/payme/status']);
 const diagnosticPhases=new Set(['auth','runner','firestore','fs_begin','fs_read','fs_query','fs_commit','fs_rollback']);
-const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid']);
+const allowedErrors=new Set(['forbidden','unauthenticated','invalid-request','invalid-limit','invalid-cursor','invalid-key','invalid-product-path','product-conflict','product-archived','order-missing','order-changed','quote-changed','stock-unavailable','rate-limit','abandon-limit','order-abandoned','id-conflict','delivery-disabled','invalid-product','invalid-product-field','invalid-images','invalid-old-price','invalid-settings','invalid-note','invalid-transition','invalid-reservation','invalid-order','invalid-stock','invalid-cart','invalid-customer','invalid-delivery','invalid-address','invalid-coordinates','invalid-json','invalid-body','size-limit','invalid-banner','banner-limit','payment-disabled','payment-transition-blocked','fiscal-data-invalid','invalid-fiscal-id','invalid-fiscal-revision','invalid-fiscal-request','fiscal-template-conflict','fiscal-clock-conflict','fiscal-history-conflict']);
 const headers={'Cache-Control':'no-store','Access-Control-Allow-Origin':'*','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-candidate','Access-Control-Expose-Headers':'X-N99-Backend, Server-Timing'};
 export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=>false,fiscalRequired=()=>false,clock=Date.now,production=false}){
   const responseHeaders=production===true?{...headers,'X-N99-Backend':'firestore-production'}:headers;
@@ -22,7 +27,8 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
     const path=new URL(request.url).pathname;
     if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:production===true?'production':'staging',backend:production===true?'firestore-production':'firestore-candidate',enabled:enabled(env)===true});
     if(request.method==='OPTIONS')return new Response(null,{status:204,headers:{...responseHeaders,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Max-Age':'600'}});
-    if(request.method!=='POST'||!routes.has(path))return json({error:'not-found'},404);
+    if(fiscalRoutes.has(path)&&(production===true||!fiscalAvailable(env)))return json({error:'not-found'},404);
+    if(request.method!=='POST'||(!routes.has(path)&&!fiscalRoutes.has(path)))return json({error:'not-found'},404);
     if(enabled(env)!==true)return json({error:'unavailable'},503);
     const deadline=clock()+24000;
     const started=performance.now();
@@ -40,10 +46,24 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       remainingBudget(deadline,24000,clock());
       const onTiming=(name,ms)=>{if(['fs_begin','fs_read','fs_query','fs_commit','fs_rollback'].includes(name)&&Number.isFinite(ms)&&ms>=0&&timings.length<40)timings.push(name+';dur='+ms.toFixed(1));};
       const rawRun=await measure('runner',()=>runner(env,deadline,onTiming));
-      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path),...(production===true?{paymentRequired:path==='/v1/payme/status',newPayment:path==='/v1/payme/checkout'||(path==='/v1/orders'&&b.order?.tolov==='payme')}: {})}));
+      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path)||fiscalReadRoutes.has(path),...(production===true?{paymentRequired:path==='/v1/payme/status',newPayment:path==='/v1/payme/checkout'||(path==='/v1/orders'&&b.order?.tolov==='payme')}: {})}));
       const now=clock();
       let value;
+      // Storage uses (task, options), unlike the general API runner's
+      // (task, initialPaths). HTTP route fixes read/write mode, never the body.
+      const fiscalRun=(task)=>run(task,[]);
       switch(path){
+        case '/v1/admin/fiscal/list':
+          if(!shape(b,[],['limit','cursor']))fail('invalid-request');
+          value=await listFiscalTemplates(fiscalRun,uid,b);break;
+        case '/v1/admin/fiscal/get':
+          if(!shape(b,['id']))fail('invalid-request');
+          value={template:await readFiscalTemplate(fiscalRun,uid,b.id)};break;
+        case '/v1/admin/fiscal/history':
+          if(!shape(b,['id','revision']))fail('invalid-request');
+          value={history:await readFiscalTemplateHistory(fiscalRun,uid,b.id,b.revision)};break;
+        case '/v1/admin/fiscal/mutate':
+          value=await mutateFiscalTemplate(fiscalRun,uid,b,now);break;
         case '/v1/payme/checkout':value=await readPaymeCheckout(run,uid,b,{link:true,merchantId:env?.N99_PAYME_MERCHANT_ID,fiscalRequired:fiscalRequired(env)===true,production});break;
         case '/v1/payme/status':value=await readPaymeCheckout(run,uid,b,{fiscalRequired:fiscalRequired(env)===true});break;
         case '/v1/orders':value=await executeFirestoreOrder(run,'create',uid,b,now,{paymeEnabled:paymeEnabled(env)===true,fiscalRequired:fiscalRequired(env)===true});break;
