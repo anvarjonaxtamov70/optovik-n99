@@ -30,7 +30,8 @@ function checkInvoice(o,p){
 function same(t,p){return t.order_id===p.account.order_id&&t.amount===p.amount&&t.time===p.time;}
 async function expire(tx,t,now){
  if(t.state!==1||now-t.time<PAYME_TIMEOUT_MS)return t;
- await tx.cancelOrder(t.order_id,t.id,{paid:false,reason:4,now});
+ if(now<t.create_time)fail(-32400);
+ await tx.cancelOrder(t.order_id,t.id,{paid:false,reason:4,now,amount:t.amount});
  const next={...t,state:-1,cancel_time:now,reason:4};
  await tx.putTransaction(next);return next;
 }
@@ -91,6 +92,7 @@ export function createPaymeService({atomic,clock=Date.now}){
    if(method==='SetFiscalData'){
     if(!existing)fail(-32001);
     let updated;try{updated=mergeFiscalReceipt(existing,p.type,p.fiscal_data);}catch{fail(-32602);}
+    await tx.verifyReceiptOrder(existing);
     if(updated!==existing)await tx.putTransaction(updated);
     return {result:{success:true}};
    }
@@ -101,6 +103,7 @@ export function createPaymeService({atomic,clock=Date.now}){
     if(existing.state!==1)fail(-31008);
     const t=await expire(tx,existing,now);
     if(t.state!==1)return {error:-31008};
+    if(now<t.create_time)fail(-32400);
     await tx.payOrder(t.order_id,t.id,t.amount,now);
     const next={...t,state:2,perform_time:now};
     await tx.putTransaction(next);return {result:performed(next)};
@@ -109,7 +112,8 @@ export function createPaymeService({atomic,clock=Date.now}){
     if(existing.state===-1||existing.state===-2)return {result:canceled(existing)};
     if(existing.state!==1&&existing.state!==2)fail(-32400);
     // Adapter refuses fulfilled orders with -31007 and releases reservation exactly once.
-    await tx.cancelOrder(existing.order_id,existing.id,{paid:existing.state===2,reason:p.reason,now});
+    if(now<Math.max(existing.create_time,existing.perform_time))fail(-32400);
+    await tx.cancelOrder(existing.order_id,existing.id,{paid:existing.state===2,reason:p.reason,now,amount:existing.amount});
     const next={...existing,state:existing.state===2?-2:-1,cancel_time:now,reason:p.reason};
     await tx.putTransaction(next);return {result:canceled(next)};
    }
