@@ -31,3 +31,14 @@ The server-only adapter uses the existing raw Firestore transaction runner. It r
 Storage collections: n99FiscalTemplates (current snapshot), n99FiscalHistory (one revision snapshot per template), n99FiscalRoles (explicit editor/reviewer booleans). A write reads current revision and its matching history, checks the next history document is absent, then commits current and new history together. No deletes, product writes or payment changes. History is append-only through this adapter, not tamper-proof against privileged out-of-band edits. A missing/corrupt current history blocks reads and mutations. Production marker is rejected and production runner write allowlist is unchanged. Direct Firestore client rules remain deny-all in the local rules file.
 
 Run node --test tests/firestoreFiscalTemplates.test.mjs and the existing local Firestore emulator CI workflow. All examples synthetic. No HTTP route, role provisioning interface, UI, live staging or production deployment is included. Before any real storage release, add authenticated server routes and role provisioning, list/history APIs, backup/restore and migration support for these new collections, validate deployed rules and IAM, then separately review production authorization. Never store actual fiscal templates in this synthetic-only dataset.
+
+## Phase 4: protected fiscal admin HTTP API
+
+Four JSON POST routes are available only on the synthetic staging candidate with explicit N99_FISCAL_TEMPLATES=enabled (committed default disabled), candidate enabled, exact staging project and synthetic dataset. Production API always returns 404 for these paths. Existing server authentication determines actor identity; current admin and fiscal role and synthetic marker are checked transactionally in storage. No role-management endpoint.
+
+- /v1/admin/fiscal/list: optional limit (1–20, default 20) and cursor (last template ID); returns items and next cursor. Queries only the fixed template collection; each returned snapshot is checked against current history.
+- /v1/admin/fiscal/get: id; returns current record or null.
+- /v1/admin/fiscal/history: id and revision; returns the exact saved event or null for a future revision or absent template; corrupt history fails closed.
+- /v1/admin/fiscal/mutate: exact lifecycle command (create, revise, approve, retire), expectedRevision and required data. No actor ID supplied by client.
+
+Read routes use read-only transactions, mutation routes use write transactions, and errors are sanitized. Pagination uses document name order and no new composite index. It does not provide snapshot consistency across separate requests. No product assignment, role provisioning, real tax data, backup/restore extension, UI or deployment in this phase. The feature must remain disabled until those release gates are reviewed. Run node --test tests/firestoreFiscalApi.test.mjs and local Firestore emulator CI.
