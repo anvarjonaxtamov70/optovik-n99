@@ -100,13 +100,21 @@ export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}=
     for(const [path,value] of changes)tx.set(path,value);
     tx.set(paths.order(id),{...status(p.e,'reserved','yangi',now,true),paymeTransaction:tid});
    },
+   verifyReceiptOrder:async t=>{
+    const e=await entry(t.order_id);if(e===null)fail();
+    const o=verifyEntry(e);
+    const paid=t.state===2,refunded=t.state===-2;
+    if((!paid&&!refunded)||o.tolov!=='payme'||e.paymeTransaction!==t.id||sumToTiyin(o.jami)!==t.amount||o.paymentStatus!==(paid?'paid':'refunded')||o.zaxira!==paid||(paid?!['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(o.holat):o.holat!=='bekor'))fail();
+    if(e.paymeFiscalDetail!==undefined){try{validateFiscalDetail(o,e.paymeFiscalDetail);}catch{fail();}}
+   },
    payOrder:async(id,tid,amount,now)=>{
     const {e,o}=await bound(id,tid,false);
     if(o.holat!=='yangi'||sumToTiyin(o.jami)!==amount)fail(-31008);
     tx.set(paths.order(id),status(e,'paid','tasdiqlandi',now,true));
    },
-   cancelOrder:async(id,tid,{paid,now})=>{
+   cancelOrder:async(id,tid,{paid,now,amount})=>{
     const {e,o}=await bound(id,tid,paid);
+    if(sumToTiyin(o.jami)!==amount)fail();
     // Conservative policy: refuse automated reversal after fulfillment starts.
     if(paid&&['tayyor','yolda','yetkazildi'].includes(o.holat))fail(-31007);
     if(o.holat!==(paid?'tasdiqlandi':'yangi'))fail(-31008);
