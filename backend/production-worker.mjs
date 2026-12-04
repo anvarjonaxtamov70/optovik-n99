@@ -15,7 +15,7 @@ export function productionPaymentsConfigured(env){
  return productionPaymeEnabled(env)&&typeof login==='string'&&/^[!-~]{1,128}$/.test(login)&&!login.includes(':')&&typeof key==='string'&&/^[!-~]{36}$/.test(key)&&key!==env.N99_PAYME_TEST_KEY;
 }
 export function productionWorkerEnabled(env){
- return productionAuthEnabled(env)&&env?.N99_PRODUCTION_HTTP==='enabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&(env?.N99_PAYME_MODE==='disabled'||productionPaymeEnabled(env))&&env?.N99_SMS_ENABLED==='disabled'&&env?.N99_STUDIO_ENABLED==='disabled'&&/^[a-f0-9]{32}$/.test(env?.N99_PRODUCTION_CUTOVER_ID??'')&&/^[a-f0-9]{64}$/.test(env?.N99_PRODUCTION_SOURCE_SHA256??'');
+ return (env?.N99_PRODUCTION_PAYME_AUTH_PROBE===undefined||env.N99_PRODUCTION_PAYME_AUTH_PROBE==='disabled')&&productionAuthEnabled(env)&&env?.N99_PRODUCTION_HTTP==='enabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&(env?.N99_PAYME_MODE==='disabled'||productionPaymeEnabled(env))&&env?.N99_SMS_ENABLED==='disabled'&&env?.N99_STUDIO_ENABLED==='disabled'&&/^[a-f0-9]{32}$/.test(env?.N99_PRODUCTION_CUTOVER_ID??'')&&/^[a-f0-9]{64}$/.test(env?.N99_PRODUCTION_SOURCE_SHA256??'');
 }
 const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const enc=v=>b64(new TextEncoder().encode(JSON.stringify(v)));
@@ -48,8 +48,17 @@ async function writerToken(env,deadline,{fetcher,clock,diagnostic=()=>{}}){
 // is enabled by this code; invoke via a private Cloudflare service binding.
 const preflightPath='/internal/preflight';
 const disabledFlags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'];
+// Provider-coordinated credential check only; never attach a business service.
+function paymeAuthProbeAllowed(request,env,now){
+ const url=new URL(request.url),until=env?.N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL;
+ const login=env?.N99_PRODUCTION_PAYME_LOGIN,key=env?.N99_PRODUCTION_PAYME_KEY;
+ return env?.N99_PRODUCTION_PAYME_AUTH_PROBE==='enabled'&&env.FIREBASE_PROJECT_ID==='optovikn99'&&env.N99_DATASET==='production'&&disabledFlags.every(k=>env[k]==='disabled')&&
+  !env.N99_PRODUCTION_PREFLIGHT_TOKEN&&typeof until==='string'&&/^\d{13}$/.test(until)&&Number.isSafeInteger(now)&&Number(until)>now&&Number(until)-now<=900000&&
+  typeof login==='string'&&/^[!-~]{1,128}$/.test(login)&&!login.includes(':')&&typeof key==='string'&&/^[!-~]{36}$/.test(key)&&key!==env.N99_PAYME_TEST_KEY&&
+  request.method==='POST'&&url.origin==='https://internal.test'&&url.pathname===PAYME_PATH&&!url.search;
+}
 function preflightAllowed(request,env,now){
- if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||request.method!=='GET'||new URL(request.url).protocol!=='https:')return false;
+ if((env?.N99_PRODUCTION_PAYME_AUTH_PROBE!==undefined&&env.N99_PRODUCTION_PAYME_AUTH_PROBE!=='disabled')||env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||request.method!=='GET'||new URL(request.url).protocol!=='https:')return false;
  const secret=env.N99_PRODUCTION_PREFLIGHT_TOKEN;
  if(typeof secret!=='string'||!/^\d{13}\.[a-f0-9]{64}$/.test(secret))return false;
  const until=Number(secret.slice(0,13));
@@ -127,6 +136,13 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
   }
   if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
   if(path===PAYME_PATH){
+   if(env?.N99_PRODUCTION_PAYME_AUTH_PROBE==='enabled'){
+    if(!paymeAuthProbeAllowed(request,env,clock()))return json({error:'not-found'},404);
+    // The existing transport authenticates before its disabled-service guard.
+    // Valid JSON + correct credentials => -32400; wrong credentials => -32504.
+    // No service, no token, no network, no successful transaction response.
+    return createPaymeHandler({username:env.N99_PRODUCTION_PAYME_LOGIN,key:env.N99_PRODUCTION_PAYME_KEY,enabled:false})(request);
+   }
    if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||new URL(request.url).protocol!=='https:')return json({error:'not-found'},404);
    const deadline=clock()+24000;
    return createPaymeHandler({
