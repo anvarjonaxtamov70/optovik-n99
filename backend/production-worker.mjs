@@ -49,13 +49,23 @@ async function writerToken(env,deadline,{fetcher,clock,diagnostic=()=>{}}){
 const preflightPath='/internal/preflight';
 const disabledFlags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'];
 // Provider-coordinated credential check only; never attach a business service.
-function paymeAuthProbeAllowed(request,env,now){
+// Fixed diagnostic labels only. Never include request URL, headers, body,
+// environment values, credential lengths or secrets in logs or responses.
+function paymeAuthProbePhase(request,env,now){
  const url=new URL(request.url),until=env?.N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL;
  const login=env?.N99_PRODUCTION_PAYME_LOGIN,key=env?.N99_PRODUCTION_PAYME_KEY;
- return env?.N99_PRODUCTION_PAYME_AUTH_PROBE==='enabled'&&env.FIREBASE_PROJECT_ID==='optovikn99'&&env.N99_DATASET==='production'&&disabledFlags.every(k=>env[k]==='disabled')&&
-  !env.N99_PRODUCTION_PREFLIGHT_TOKEN&&typeof until==='string'&&/^\d{13}$/.test(until)&&Number.isSafeInteger(now)&&Number(until)>now&&Number(until)-now<=900000&&
-  typeof login==='string'&&/^[!-~]{1,128}$/.test(login)&&!login.includes(':')&&typeof key==='string'&&/^[!-~]{36}$/.test(key)&&key!==env.N99_PAYME_TEST_KEY&&
-  request.method==='POST'&&url.origin==='https://internal.test'&&url.pathname===PAYME_PATH&&!url.search;
+ if(env?.N99_PRODUCTION_PAYME_AUTH_PROBE!=='enabled')return 'mode';
+ if(env.FIREBASE_PROJECT_ID!=='optovikn99'||env.N99_DATASET!=='production')return 'dataset';
+ if(!disabledFlags.every(k=>env[k]==='disabled'))return 'business-flags';
+ if(env.N99_PRODUCTION_PREFLIGHT_TOKEN)return 'preflight-token';
+ if(typeof until!=='string'||!/^\d{13}$/.test(until))return 'deadline-format';
+ if(!Number.isSafeInteger(now)||Number(until)<=now||Number(until)-now>900000)return 'deadline-window';
+ if(typeof login!=='string'||!/^[!-~]{1,128}$/.test(login)||login.includes(':'))return 'login-format';
+ if(typeof key!=='string'||!/^[!-~]{36}$/.test(key))return 'key-format';
+ if(key===env.N99_PAYME_TEST_KEY)return 'sandbox-key-conflict';
+ if(request.method!=='POST'||url.pathname!==PAYME_PATH||url.search)return 'request-shape';
+ if(url.origin!=='https://internal.test')return 'request-origin';
+ return 'ready';
 }
 function preflightAllowed(request,env,now){
  if((env?.N99_PRODUCTION_PAYME_AUTH_PROBE!==undefined&&env.N99_PRODUCTION_PAYME_AUTH_PROBE!=='disabled')||env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||!disabledFlags.every(k=>env[k]==='disabled')||request.method!=='GET'||new URL(request.url).protocol!=='https:')return false;
@@ -105,7 +115,7 @@ async function preflight(env,{fetcher,clock,diagnostic}){
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-production','Access-Control-Allow-Origin':'*'};
 const json=(value,status=200)=>Response.json(value,{status,headers});
-export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...args),clock=Date.now}={}){
+export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...args),clock=Date.now,probeDiagnostic=phase=>console.info('n99-payme-auth-probe',phase)}={}){
  const api=createFirestoreApi({
   production:true,clock,enabled:productionWorkerEnabled,
   authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),
@@ -137,7 +147,10 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
   if(request.method==='GET'&&path==='/')return json({app:'OPTOVIK N99',environment:'production',backend:'firestore-production',configured:productionWorkerEnabled(env),paymentConfigured:productionWorkerEnabled(env)&&productionPaymentsConfigured(env)});
   if(path===PAYME_PATH){
    if(env?.N99_PRODUCTION_PAYME_AUTH_PROBE==='enabled'){
-    if(!paymeAuthProbeAllowed(request,env,clock()))return json({error:'not-found'},404);
+    const phase=paymeAuthProbePhase(request,env,clock());
+    // Diagnostic failures must never allow a request through.
+    try{probeDiagnostic(phase);}catch{return json({error:'not-found'},404);}
+    if(phase!=='ready')return json({error:'not-found'},404);
     // The existing transport authenticates before its disabled-service guard.
     // Valid JSON + correct credentials => -32400; wrong credentials => -32504.
     // No service, no token, no network, no successful transaction response.
