@@ -25,7 +25,8 @@ const ITEMS: Item[] = [
   { href: '/admin/orders', match: /^\/admin\/orders?(\/|$)/, label: 'admin.orders', icon: 'receipt-outline', active: 'receipt', badge: 'fresh' },
   { href: '/admin/products', match: /^\/admin\/products?(\/|$)/, label: 'admin.products', icon: 'cube-outline', active: 'cube' },
   { href: '/admin/banners', match: /^\/admin\/banners?(\/|$)/, label: 'admin.banners', icon: 'images-outline', active: 'images' },
-  ...(fiscalTestBuild ? [{ href: '/admin/fiscal', match: /^\/admin\/fiscal(\/|$)/, label: 'fiscal.title', icon: 'receipt-outline', active: 'receipt' } as Item] : []),
+  ...(fiscalTestBuild ? [{ href: '/admin/fiscal', match: /^\/admin\/fiscal\/?$/, label: 'fiscal.title', icon: 'receipt-outline', active: 'receipt' } as Item] : []),
+  ...(fiscalTestBuild ? [{ href: '/admin/fiscal-roles', match: /^\/admin\/fiscal-roles\/?$/, label: 'fiscal.rolesTitle', icon: 'settings-outline', active: 'settings' } as Item] : []),
   { href: '/admin/settings', match: /^\/admin\/settings(\/|$)/, label: 'admin.settings', icon: 'settings-outline', active: 'settings' },
 ];
 
