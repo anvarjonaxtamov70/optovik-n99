@@ -17,6 +17,7 @@ function fixture(){
    const tx={
     getInvoice:async id=>d.orders[id]?{amount:d.orders[id].amount,payable:d.orders[id].status==='new'&&d.stock>0,activeTransaction:d.orders[id].status==='reserved'}:null,
     getTransaction:async id=>d.transactions[id]??null,
+    verifyReceiptOrder:async t=>{const o=d.orders[t.order_id];if(!o||o.tid!==t.id||o.amount!==t.amount||o.status!==(t.state===2?'paid':'canceled'))throw new PaymeError(-32400);},
     listTransactions:async(from,to)=>Object.values(d.transactions).filter(t=>t.time>=from&&t.time<=to),
     reserveOrder:async(id,tid,amount)=>{
      const o=d.orders[id];if(!o||o.status!=='new'||o.amount!==amount||d.stock<1)throw new PaymeError(-31008);
