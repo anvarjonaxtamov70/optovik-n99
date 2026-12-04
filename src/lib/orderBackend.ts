@@ -6,6 +6,7 @@ import {isBannerRoute,safeBannerError} from '../domain/bannerUi';
 import {safeCandidateError} from '../domain/candidateError';
 
 export const usesFirestoreCandidate=candidateBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,process.env.EXPO_PUBLIC_N99_ENV,app.options.projectId,process.env.EXPO_PUBLIC_FIREBASE_EMULATOR_HOST);
+export const fiscalTestBuild=usesFirestoreCandidate&&process.env.EXPO_PUBLIC_N99_FISCAL_TEMPLATES==='enabled';
 const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreCandidate;
 export const usesOrderBackend = enabled;
 // Explicit test-build gate; no Payme option in the RTDB or production app.
@@ -23,7 +24,7 @@ export async function abandonOrderBackend(body: {id:string;raqam:number},uid:str
   return (result as {outcome:'exists'|'abandoned'}).outcome;
 }
 
-export type CandidateRoute='/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner';
+export type CandidateRoute='/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner'|'/v1/admin/fiscal/role'|'/v1/admin/fiscal/list'|'/v1/admin/fiscal/get'|'/v1/admin/fiscal/history'|'/v1/admin/fiscal/mutate'|'/v1/admin/fiscal/preview'|'/v1/admin/fiscal/apply';
 export async function candidateRequest<T>(path:CandidateRoute,body:unknown,uid:string):Promise<T>{
  if(!usesFirestoreCandidate)throw new Error('Candidate disabled');
  return await requestBackend(path,body,uid) as T;

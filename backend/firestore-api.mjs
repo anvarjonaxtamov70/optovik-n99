@@ -9,8 +9,8 @@ const fail=(message,status=400)=>{throw Object.assign(new Error(message),{status
 import {readShop,saveShop,readRole,readProfile,saveProfile,readQuote} from './firestore-aux.mjs';
 import {listBanners,mutateBanner} from './firestore-isolation.mjs';
 import {readPaymeCheckout} from './payme-checkout.mjs';
-import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory,assignFiscalTemplate} from './firestore-fiscal-templates.mjs';
-const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate','/v1/admin/fiscal/preview','/v1/admin/fiscal/apply']);
+import {readFiscalTemplate,mutateFiscalTemplate,listFiscalTemplates,readFiscalTemplateHistory,assignFiscalTemplate,readFiscalRole} from './firestore-fiscal-templates.mjs';
+const fiscalRoutes=new Set(['/v1/admin/fiscal/list','/v1/admin/fiscal/get','/v1/admin/fiscal/history','/v1/admin/fiscal/mutate','/v1/admin/fiscal/preview','/v1/admin/fiscal/apply','/v1/admin/fiscal/role']);
 const fiscalReadRoutes=new Set([...fiscalRoutes].filter(p=>p!=='/v1/admin/fiscal/mutate'&&p!=='/v1/admin/fiscal/apply'));
 const fiscalAvailable=env=>env?.FIREBASE_PROJECT_ID==='optovik-n99-staging'&&env?.N99_DATASET==='synthetic-only'&&env?.N99_FIRESTORE_CANDIDATE==='enabled'&&env?.N99_FISCAL_TEMPLATES==='enabled';
 const shape=(b,required,optional=[])=>rec(b)&&required.every(k=>Object.hasOwn(b,k))&&Object.keys(b).every(k=>required.includes(k)||optional.includes(k));
@@ -53,6 +53,9 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       // (task, initialPaths). HTTP route fixes read/write mode, never the body.
       const fiscalRun=(task)=>run(task,[]);
       switch(path){
+        case '/v1/admin/fiscal/role':
+          if(!shape(b,[]))fail('invalid-request');
+          value=await readFiscalRole(fiscalRun,uid);break;
         case '/v1/admin/fiscal/list':
           if(!shape(b,[],['limit','cursor']))fail('invalid-request');
           value=await listFiscalTemplates(fiscalRun,uid,b);break;
