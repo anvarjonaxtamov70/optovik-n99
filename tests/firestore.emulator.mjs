@@ -349,3 +349,28 @@ test('RTDB migration rehearsal writes create-only into a separate local namespac
  assert.equal(report.restored,report.documents);assert.equal(report.verified,report.documents);
  assert.equal(report.productionWrites,0);
 });
+
+test('fiscal template storage persists independent approvals and immutable history in local Firestore',async()=>{
+ const {fiscalStoragePaths:p,readFiscalTemplate,mutateFiscalTemplate}=await import('../backend/firestore-fiscal-templates.mjs');
+ const editor='fiscal-editor-test',reviewer='fiscal-reviewer-test',id='fiscal-emulator-template',at=now+400000;
+ await run(tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});
+  tx.set(paths.admin(editor),true);tx.set(paths.admin(reviewer),true);
+  tx.set(p.role(editor),{editor:true,reviewer:false});
+  tx.set(p.role(reviewer),{editor:false,reviewer:true});
+ });
+ const data={label:'Synthetic part',sourceRef:'synthetic-catalog-reference',fiscal:{mxik:'00000000000000001',packageCode:'0001',vatPercent:0}};
+ const draft=await mutateFiscalTemplate(run,editor,{action:'create',id,expectedRevision:null,data},at);
+ assert.equal(draft.template.revision,1);
+ const approve={action:'approve',id,expectedRevision:1,approvalRef:'synthetic-review'};
+ await assert.rejects(mutateFiscalTemplate(run,editor,approve,at+1),/forbidden/);
+ const approved=await mutateFiscalTemplate(run,reviewer,approve,at+1);
+ assert.equal(approved.template.state,'approved');
+ await assert.rejects(mutateFiscalTemplate(run,reviewer,approve,at+2),/fiscal-template-conflict/);
+ assert.deepEqual(await readFiscalTemplate(run,editor,id),approved);
+ const history=await run(tx=>tx.getAll([p.history(id,1),p.history(id,2)]));
+ assert.equal(history[0].template.state,'draft');assert.equal(history[1].template.state,'approved');
+ assert.equal(history[1].actorId,reviewer);
+ await run(tx=>tx.set(p.role(reviewer),{editor:false,reviewer:false}));
+ await assert.rejects(readFiscalTemplate(run,reviewer,id),/forbidden/);
+});

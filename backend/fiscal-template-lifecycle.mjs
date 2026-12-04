@@ -11,7 +11,7 @@ const fail=()=>{throw Error('invalid-fiscal-lifecycle');};
 const canonical=v=>{const f=validateProductFiscal(v);return {mxik:f.code,packageCode:f.package_code,vatPercent:f.vat_percent,...(f.units===undefined?{}:{units:f.units})};};
 const data=v=>{if(!exact(v,['label','sourceRef','fiscal'])||!str(v.label,160)||!str(v.sourceRef,300))fail();return {label:v.label,sourceRef:v.sourceRef,fiscal:canonical(v.fiscal)};};
 const keys=['id','revision','state','authorId','label','sourceRef','fiscal','approval'];
-function checked(t){
+export function validateFiscalTemplate(t){
  if(!exact(t,keys)||!id(t.id)||!rev(t.revision)||!id(t.authorId)||!['draft','approved','retired'].includes(t.state))fail();
  const d=data({label:t.label,sourceRef:t.sourceRef,fiscal:t.fiscal});
  let approval=null;
@@ -27,7 +27,7 @@ export function createFiscalTemplate(input,actorId){
  return {id:input.id,revision:1,state:'draft',authorId:actorId,...data({label:input.label,sourceRef:input.sourceRef,fiscal:input.fiscal}),approval:null};
 }
 export function transitionFiscalTemplate(current,command,actorId){
- const t=checked(current);
+ const t=validateFiscalTemplate(current);
  if(!record(command)||!id(actorId)||command.expectedRevision!==t.revision||!rev(t.revision+1)||t.state==='retired')fail();
  const revision=t.revision+1;
  if(command.action==='revise'){
@@ -49,7 +49,7 @@ export function transitionFiscalTemplate(current,command,actorId){
 export function planApprovedFiscalAssignments(root,templates,assignments){
  if(!Array.isArray(templates)||templates.length>1000||!Array.isArray(assignments)||assignments.length>10000)fail();
  const byId=new Map();
- for(const input of templates){const t=checked(input);if(byId.has(t.id))fail();byId.set(t.id,t);}
+ for(const input of templates){const t=validateFiscalTemplate(input);if(byId.has(t.id))fail();byId.set(t.id,t);}
  const selected=new Map(),mapped=[];
  for(const a of assignments){
   if(!exact(a,['cat','id','expectedName','expectedRevision','templateId','expectedTemplateRevision']))fail();
