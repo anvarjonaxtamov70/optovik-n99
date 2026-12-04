@@ -463,3 +463,28 @@ test('local fiscal role grants and history survive encrypted create-only restore
   assert.equal(restored.fiscalRoleChanges,2);assert.equal(restored.fiscalRoles,1);assert.equal(restored.verified,docs.size);
  }finally{key.fill(0);}
 });
+
+test('fiscal role manager HTTP flow uses real local transaction and rejects stale permissions',async()=>{
+ const {fiscalRolePaths:rp}=await import('../backend/firestore-fiscal-roles.mjs');
+ const {fiscalStoragePaths:p}=await import('../backend/firestore-fiscal-templates.mjs');
+ const manager='fiscal-http-manager',target='fiscal-http-target',at=now+700000;
+ await run(tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});tx.set(paths.admin(manager),true);tx.set(paths.admin(target),true);tx.set(rp.manager(manager),true);
+ });
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_DATASET:'synthetic-only',N99_FIRESTORE_CANDIDATE:'enabled',N99_FISCAL_TEMPLATES:'enabled'};
+ const api=createFirestoreApi({enabled:()=>true,authenticate:async req=>req.headers.get('Authorization'),runner:async()=>syntheticDatasetRunner(run),clock:()=>at});
+ const call=(route,body={},actor=manager)=>api.fetch(new Request('https://example.test/v1/admin/fiscal/'+route,{method:'POST',headers:{Authorization:actor,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ const editor={editor:true,reviewer:false},off={editor:false,reviewer:false};
+ assert.equal((await call('manager',{},target)).status,403);
+ assert.equal((await call('manager')).status,200);
+ const before=await (await call('role-target',{targetUid:target})).json();
+ assert.equal(before.revision,0);
+ const grant={targetUid:target,expectedRevision:before.revision,expectedRole:before.role,role:editor};
+ assert.equal((await call('role-change',grant)).status,200);
+ assert.equal((await call('role',{},target)).status,200);
+ assert.equal((await call('role-change',{...grant,role:off})).status,409);
+ assert.equal((await call('role-change',{targetUid:target,expectedRevision:1,expectedRole:editor,role:off})).status,200);
+ assert.equal((await call('role',{},target)).status,403);
+ assert.deepEqual(await run(tx=>tx.get(p.role(target))),off);
+ assert.equal((await run(tx=>tx.get(rp.change(target,2)))).actorId,manager);
+});
