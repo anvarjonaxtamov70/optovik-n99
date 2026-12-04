@@ -78,3 +78,42 @@ export async function mutateFiscalTemplate(run,actor,b,now){
   return value;
  });
 }
+
+export async function listFiscalTemplates(run,actor,{limit=20,cursor=null}={}){
+ ok(Number.isInteger(limit)&&limit>=1&&limit<=20,'invalid-limit');
+ if(cursor!==null)id(cursor);
+ return run(async tx=>{
+  await guard(tx,actor);
+  const query={from:[{collectionId:'n99FiscalTemplates'}],orderBy:[{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit:limit+1};
+  if(cursor!==null)query.startAt={values:[{referenceValue:tx.reference(fiscalStoragePaths.template(cursor))}],before:false};
+  const rows=await tx.query(query);
+  ok(Array.isArray(rows)&&rows.length<=limit+1,'invalid-fiscal-storage',503);
+  const items=[];
+  for(const row of rows.slice(0,limit)){
+   const templateId=row.path.split('/')[1];
+   ok(row.path===fiscalStoragePaths.template(templateId),'invalid-fiscal-storage',503);
+   const current=stored(row.value,templateId);
+   validatedHistory(await tx.get(fiscalStoragePaths.history(templateId,current.template.revision)),current);
+   items.push(current);
+  }
+  return {items,next:rows.length>limit?items.at(-1).template.id:null};
+ },{readOnly:true});
+}
+export async function readFiscalTemplateHistory(run,actor,templateId,revision){
+ const path=fiscalStoragePaths.template(templateId),historyPath=fiscalStoragePaths.history(templateId,revision);
+ return run(async tx=>{
+  await guard(tx,actor);
+  const raw=await tx.get(path);
+  if(raw===null)return null;
+  const current=stored(raw,templateId);
+  const latest=await tx.get(fiscalStoragePaths.history(templateId,current.template.revision));
+  validatedHistory(latest,current);
+  if(revision>current.template.revision)return null;
+  if(revision===current.template.revision)return latest;
+  const event=await tx.get(historyPath);
+  ok(exact(event,['template','at','actorId','action'])&&['create','revise','approve','retire'].includes(event.action),'invalid-fiscal-history',503);
+  const saved=stored({template:event.template,updatedAt:event.at,updatedBy:event.actorId},templateId);
+  ok(saved.template.revision===revision&&saved.updatedAt<=current.updatedAt,'invalid-fiscal-history',503);
+  return {...event,template:saved.template};
+ },{readOnly:true});
+}

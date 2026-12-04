@@ -14,6 +14,7 @@
     "N99_PAYME_MODE": "disabled",
     "N99_PAYME_EXPIRY": "disabled",
     "N99_PAYME_FISCAL": "disabled",
+    "N99_FISCAL_TEMPLATES": "disabled",
     "N99_PAYME_RECEIPTS": "disabled"
   }
 }
