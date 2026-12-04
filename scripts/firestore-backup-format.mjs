@@ -7,6 +7,7 @@ import {validateStoredReceipts} from '../backend/payme-receipts.mjs';
 import {STUDIO_QUOTA} from '../backend/product-studio-quota.mjs';
 import {publicSettings} from '../backend/firestore-aux.mjs';
 import {publicBannerSnapshot} from '../backend/firestore-isolation.mjs';
+import {FISCAL_BACKUP_COLLECTIONS,verifyFiscalBackup} from './firestore-fiscal-backup.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const map=()=>Object.create(null);
 const ok=v=>{if(!v)throw new Error('Invalid candidate backup');};
@@ -83,7 +84,8 @@ export function verifyCandidateBackup(snapshot){
    ok(rec(value));publicSettings(value);
   }else if(path===paths.banners){
    ok(rec(value));publicBannerSnapshot(value);banners=Object.keys(value).length;
-  }else throw new Error('Unsupported candidate document');
+  }else if(FISCAL_BACKUP_COLLECTIONS.includes(collection)&&parts.length===2){/* validated together below */}
+  else throw new Error('Unsupported candidate document');
   documentFields(path,value,payload);
  }
  for(const p of [paths.dataset,paths.settings,paths.banners])ok(seen.has(p));
@@ -102,7 +104,7 @@ export function verifyCandidateBackup(snapshot){
   const t=paymeTransactions.get(e.paymeTransaction);
   ok(t&&t.order_id===id);
  }
- return {...verifyRestore(root),documents:seen.size,customers,admins,banners,markers,...(studioQuota?{studioQuota}:{}),...(paymeOrders.size||paymeTransactions.size?{paymeOrders:paymeOrders.size,paymeTransactions:paymeTransactions.size}:{})};
+ return {...verifyRestore(root),...verifyFiscalBackup(snapshot.documents,Date.parse(snapshot.capturedAt)),documents:seen.size,customers,admins,banners,markers,...(studioQuota?{studioQuota}:{}),...(paymeOrders.size||paymeTransactions.size?{paymeOrders:paymeOrders.size,paymeTransactions:paymeTransactions.size}:{})};
 }
 export function makeCandidateBackup(documents,capturedAt=new Date().toISOString()){
  const snapshot={format:CANDIDATE_BACKUP_FORMAT,project:'optovik-n99-staging',capturedAt,documents:[...documents].map(([path,value])=>({path,value:structuredClone(value)})).sort((a,b)=>a.path.localeCompare(b.path))};

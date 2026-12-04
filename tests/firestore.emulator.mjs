@@ -434,3 +434,32 @@ test('atomic fiscal assignment in local Firestore preserves stock, detects stale
  assert.equal((await assignFiscalTemplate(run,editor,corrected,at+6,{apply:true})).replayed,true);
  assert.deepEqual(await run(tx=>tx.getAll([a,b,p.batch(batch.batchId)])),committed);
 });
+
+test('local fiscal role grants and history survive encrypted create-only restore',async()=>{
+ const {fiscalStoragePaths:p,readFiscalRole}=await import('../backend/firestore-fiscal-templates.mjs');
+ const {fiscalRolePaths:rp,changeFiscalRole}=await import('../backend/firestore-fiscal-roles.mjs');
+ const {syntheticSeed}=await import('../backend/firestore-seed.mjs');
+ const {makeCandidateBackup}=await import('../scripts/firestore-backup-format.mjs');
+ const {sealBackup,openBackup}=await import('../scripts/backup-crypto.mjs');
+ const {rehearseCandidate}=await import('../scripts/firestore-backup-rehearse.mjs');
+ const {randomBytes}=await import('node:crypto');
+ const manager='fiscal-role-manager-test',target='fiscal-role-target-test',at=now+600000;
+ const editor={editor:true,reviewer:false},off={editor:false,reviewer:false};
+ await run(tx=>{
+  tx.set(paths.dataset,{kind:'synthetic-only',version:1});tx.set(paths.admin(manager),true);tx.set(paths.admin(target),true);tx.set(rp.manager(manager),true);
+ });
+ await changeFiscalRole(run,manager,{targetUid:target,expectedRevision:0,expectedRole:null,role:editor},at);
+ assert.deepEqual(await readFiscalRole(run,target),editor);
+ await changeFiscalRole(run,manager,{targetUid:target,expectedRevision:1,expectedRole:editor,role:off},at+1);
+ await assert.rejects(readFiscalRole(run,target),/forbidden/);
+ await assert.rejects(changeFiscalRole(run,manager,{targetUid:target,expectedRevision:1,expectedRole:editor,role:off},at+2),/fiscal-role-conflict/);
+ const selected=[paths.admin(target),rp.manager(manager),p.role(target),rp.control(target),rp.change(target,1),rp.change(target,2)];
+ const values=await run(tx=>tx.getAll(selected));
+ const docs=syntheticSeed(manager);selected.forEach((k,i)=>docs.set(k,values[i]));
+ const snapshot=makeCandidateBackup(docs,new Date(at+100).toISOString()),key=randomBytes(32);
+ try{
+  const opened=openBackup(sealBackup(Buffer.from(JSON.stringify(snapshot)),key),key);
+  const restored=await rehearseCandidate(JSON.parse(opened.bytes.toString('utf8')),{host});
+  assert.equal(restored.fiscalRoleChanges,2);assert.equal(restored.fiscalRoles,1);assert.equal(restored.verified,docs.size);
+ }finally{key.fill(0);}
+});
