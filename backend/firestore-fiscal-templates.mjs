@@ -23,6 +23,10 @@ async function guard(tx,actor,permission){
  ok(await tx.get(paths.admin(actor))===true,'forbidden',403);
  const role=await tx.get(fiscalStoragePaths.role(actor));
  ok(roleValid(role)&&(permission?role[permission]===true:role.editor||role.reviewer),'forbidden',403);
+ return role;
+}
+export async function readFiscalRole(run,actor){
+ return run(tx=>guard(tx,actor),{readOnly:true});
 }
 function stored(raw,templateId){
  try{
