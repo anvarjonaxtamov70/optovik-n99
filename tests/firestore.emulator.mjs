@@ -488,3 +488,73 @@ test('fiscal role manager HTTP flow uses real local transaction and rejects stal
  assert.deepEqual(await run(tx=>tx.get(p.role(target))),off);
  assert.equal((await run(tx=>tx.get(rp.change(target,2)))).actorId,manager);
 });
+
+test('integrated fiscal release rehearsal: manager to template, assignment, merchant payment/refund, callbacks and encrypted restore',async()=>{
+ const {fiscalRolePaths:rp}=await import('../backend/firestore-fiscal-roles.mjs');
+ const {fiscalStoragePaths:fp}=await import('../backend/firestore-fiscal-templates.mjs');
+ const {withPaymeRoute}=await import('../backend/payme-route.mjs');
+ const {makeCandidateBackup}=await import('../scripts/firestore-backup-format.mjs');
+ const {sealBackup,openBackup}=await import('../scripts/backup-crypto.mjs');
+ const {rehearseCandidate}=await import('../scripts/firestore-backup-rehearse.mjs');
+ const {randomBytes}=await import('node:crypto');
+ const manager='final-fiscal-manager',editor='final-fiscal-editor',reviewer='final-fiscal-reviewer',buyer='final-fiscal-buyer';
+ const templateId='final-fiscal-template',batchId='final-fiscal-batch',cat='final-fiscal-parts',pid='part',orderId='F'.repeat(20),tid='final-fiscal-tx';
+ const product=paths.product(cat,pid),ledger='n99PaymeTransactions/'+tid;
+ let tick=now+800000;
+ const baseDocs=new Map([[paths.dataset,{kind:'synthetic-only',version:1}],[paths.settings,{name:'Synthetic final rehearsal',pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0}],[paths.banners,{}],[paths.admin(manager),true],[paths.admin(editor),true],[paths.admin(reviewer),true],[rp.manager(manager),true],[product,{nomi:'Synthetic final part',narxi:1200,qoldiq:2,revision:1,archived:false}]]);
+ await run(tx=>{for(const [path,value] of baseDocs)tx.set(path,value);});
+ const isolated=syntheticDatasetRunner(run);
+ const env={FIREBASE_PROJECT_ID:'optovik-n99-staging',N99_DATASET:'synthetic-only',N99_FIRESTORE_CANDIDATE:'enabled',N99_FISCAL_TEMPLATES:'enabled',N99_PAYME_MODE:'sandbox',N99_PAYME_LOGIN:'Paycom',N99_PAYME_TEST_KEY:'fixture-only',N99_PAYME_MERCHANT_ID:'1234567890abcdef12345678',N99_PAYME_FISCAL:'enabled',N99_PAYME_RECEIPTS:'enabled'};
+ const api=createFirestoreApi({enabled:()=>true,paymeEnabled:()=>true,fiscalRequired:()=>true,authenticate:async request=>request.headers.get('Authorization'),runner:async()=>isolated,clock:()=>tick});
+ const request=(path,body,actor)=>api.fetch(new Request('https://example.test'+path,{method:'POST',headers:{Authorization:actor,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ const call=async(path,body,actor)=>{tick++;const response=await request(path,body,actor);assert.equal(response.status,200,path);return response.json();};
+ const fiscal=(route,b,actor)=>call('/v1/admin/fiscal/'+route,b,actor);
+ for(const [targetUid,role] of [[editor,{editor:true,reviewer:false}],[reviewer,{editor:false,reviewer:true}]]){
+  assert.equal((await fiscal('role-change',{targetUid,expectedRevision:0,expectedRole:null,role},manager)).revision,1);
+ }
+ const data={label:'Synthetic final',sourceRef:'synthetic only',fiscal:{mxik:'00000000000000001',packageCode:'0001',vatPercent:0}};
+ const draft=await fiscal('mutate',{action:'create',id:templateId,expectedRevision:null,data},editor);
+ assert.equal(draft.template.state,'draft');
+ const selection={templateId,expectedTemplateRevision:2,products:[{cat,id:pid,expectedName:'Synthetic final part',expectedRevision:1}]};
+ assert.equal((await request('/v1/admin/fiscal/apply',{...selection,batchId},editor)).status,409);
+ const approved=await fiscal('mutate',{action:'approve',id:templateId,expectedRevision:1,approvalRef:'synthetic review'},reviewer);
+ assert.equal(approved.template.state,'approved');
+ assert.equal((await fiscal('preview',selection,editor)).safe,true);
+ assert.equal((await fiscal('apply',{...selection,batchId},editor)).applied.length,1);
+ assert.equal((await fiscal('apply',{...selection,batchId},editor)).replayed,true);
+ const orderBody={id:orderId,raqam:234567,order:{mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov:'payme',til:'uz',platforma:'ios',items:{[cat]:{[pid]:{narxi:1200,soni:1}}},summa:1200,jami:1200,soni:1,yetkazishNarxi:0}};
+ await call('/v1/orders',orderBody,buyer);
+ const checkout=await call('/v1/payme/checkout',{id:orderId},buyer);
+ assert.equal(new URL(checkout.checkoutUrl).origin,'https://test.paycom.uz');
+ assert.equal(checkout.amount,120000);
+ const route=withPaymeRoute(api,{runner:async()=>isolated,clock:()=>tick});
+ const rpc=async(method,params)=>{tick++;const response=await route.fetch(new Request('https://example.test/v1/payme/merchant',{method:'POST',headers:{Authorization:'Basic '+btoa('Paycom:fixture-only'),'Content-Type':'text/json'},body:JSON.stringify({method,params,id:9})}),env);assert.equal(response.status,200);return response.json();};
+ const check={account:{order_id:orderId},amount:120000};
+ const detail=(await rpc('CheckPerformTransaction',check)).result.detail;
+ assert.equal(detail.items[0].code,data.fiscal.mxik);assert.equal(detail.items[0].price,120000);
+ const create={...check,id:tid,time:tick};
+ assert.equal((await rpc('CreateTransaction',create)).result.state,1);
+ assert.equal((await rpc('CreateTransaction',create)).result.state,1);
+ assert.equal((await run(tx=>tx.get(product))).qoldiq,1);
+ assert.equal((await rpc('PerformTransaction',{id:tid})).result.state,2);
+ assert.equal((await rpc('PerformTransaction',{id:tid})).result.state,2);
+ const receipt={receipt_id:101,status_code:0,message:'accepted',terminal_id:'TEST',fiscal_sign:'synthetic',qr_code_url:'https://example.invalid/receipt',date:'20261204120000'};
+ assert.equal((await rpc('SetFiscalData',{id:tid,type:'PERFORM',fiscal_data:receipt})).result.success,true);
+ assert.deepEqual((await call('/v1/payme/status',{id:orderId},buyer)).fiscal,{perform:'registered'});
+ assert.equal((await rpc('CancelTransaction',{id:tid,reason:1})).result.state,-2);
+ assert.equal((await rpc('CancelTransaction',{id:tid,reason:1})).result.state,-2);
+ assert.equal((await rpc('SetFiscalData',{id:tid,type:'CANCEL',fiscal_data:{...receipt,receipt_id:102}})).result.success,true);
+ const status=await call('/v1/payme/status',{id:orderId},buyer);
+ assert.equal(status.paymentStatus,'refunded');assert.deepEqual(status.fiscal,{perform:'registered',cancel:'registered'});
+ assert.equal((await run(tx=>tx.get(product))).qoldiq,2);
+ const selected=[...baseDocs.keys(),fp.role(editor),fp.role(reviewer),rp.control(editor),rp.control(reviewer),rp.change(editor,1),rp.change(reviewer,1),fp.template(templateId),fp.history(templateId,1),fp.history(templateId,2),fp.batch(batchId),paths.order(orderId),paths.customer(buyer),ledger];
+ const values=await run(tx=>tx.getAll(selected));assert.ok(values.every(v=>v!==null));
+ const docs=new Map(selected.map((p,i)=>[p,values[i]]));
+ const backup=makeCandidateBackup(docs,new Date(tick+1000).toISOString()),key=randomBytes(32);
+ try{
+  const opened=openBackup(sealBackup(Buffer.from(JSON.stringify(backup)),key),key);
+  assert.equal(opened.counts.fiscalAssignments,1);assert.equal(opened.counts.fiscalRoleChanges,2);assert.equal(opened.counts.paymeTransactions,1);
+  const restored=await rehearseCandidate(JSON.parse(opened.bytes.toString('utf8')),{host});
+  assert.equal(restored.verified,docs.size);
+ }finally{key.fill(0);}
+});
