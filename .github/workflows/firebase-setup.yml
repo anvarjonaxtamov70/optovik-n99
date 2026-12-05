@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   setup:
-    if: ${{ github.ref == 'refs/heads/master' && inputs.confirm_production == true }}
+    if: ${{ github.ref == 'refs/heads/master' && inputs.confirm_production == true && vars.N99_LEGACY_RELEASE_LOCK != 'locked' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
