@@ -39,7 +39,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
   const set = (patch: Partial<ShopSettings>) => setS((x) => ({ ...x, ...patch }));
   const num = (v: string) => parseInt(v.replace(/\D/g, '') || '0', 10);
   const digits = (v: string) => v.replace(/\D/g, '');
-  const keyError = key && !readMediaKey(key) ? t('admin.settings.mediaKeyBad') : null;
+  const keyError = !usesFirestoreBackend && key && !readMediaKey(key) ? t('admin.settings.mediaKeyBad') : null;
   const legal = legalErrors(s);
   // Xato faqat «Saqlash» bosilgandan keyin ko'rsatiladi — raqam yozilayotganda qizarib turmaydi.
   const err = (k: keyof typeof legal, text: string) => (touched && legal[k] ? text : null);
@@ -127,6 +127,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
           hint={t('admin.settings.vatHint')} />
       </Card>
 
+      {!usesFirestoreBackend && <>
       <Txt variant="h3">{t('admin.settings.media')}</Txt>
       <Card style={styles.gap}>
         <Txt variant="small">{t('admin.settings.mediaHint')}</Txt>
@@ -134,6 +135,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
           placeholder="a1b2c3d4e5f6…" error={keyError} />
         {!secure ? <Txt variant="smallStrong" color={colors.warning}>{t('admin.settings.mediaInsecure')}</Txt> : null}
       </Card>
+      </>}
     </View>
   );
 
