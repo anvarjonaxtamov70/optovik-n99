@@ -48,7 +48,7 @@ async function writerToken(env,deadline,{fetcher,clock,diagnostic=()=>{}}){
 // One short-lived, authenticated, read-only probe before cutover. No live route
 // is enabled by this code; invoke via a private Cloudflare service binding.
 const preflightPath='/internal/preflight';
-const disabledFlags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'];
+const disabledFlags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY','N99_PRODUCTION_MEDIA'];
 // Provider-coordinated credential check only; never attach a business service.
 // Fixed diagnostic labels only. Never include request URL, headers, body,
 // environment values, credential lengths or secrets in logs or responses.
