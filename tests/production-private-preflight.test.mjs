@@ -6,7 +6,7 @@ const now=1800000000000,clock=()=>now;
 const token=(now+600000)+'.'+'a'.repeat(64);
 const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const env={FIREBASE_PROJECT_ID:'optovikn99',N99_DATASET:'production',N99_PRODUCTION_PREFLIGHT_TOKEN:token,N99_PRODUCTION_WRITER_SERVICE_ACCOUNT:JSON.stringify({type:'service_account',project_id:'optovikn99',client_email:'n99-production-writer@optovikn99.iam.gserviceaccount.com',private_key_id:'synthetic',private_key:privateKey.export({format:'pem',type:'pkcs8'})})};
-const flags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'];
+const flags=['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY','N99_PRODUCTION_MEDIA'];
 for(const k of flags)env[k]='disabled';
 const req=(secret=token,url='https://internal.test/internal/preflight',method='GET')=>new Request(url,{method,headers:{Authorization:'Bearer '+secret}});
 const base='https://firestore.googleapis.com/v1/projects/optovikn99/databases/(default)/documents';
@@ -28,7 +28,7 @@ function mock({imported=false,ledger=false,rollbackFailure=false,failAt,completi
 }
 test('private preflight is off without secret and rejects expired, incorrect, HTTP or write-enabled requests before network',async()=>{
  const m=mock();
- for(const e of [{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:undefined},{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:now+'.'+'a'.repeat(64)},{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:(now+1800001)+'.'+'a'.repeat(64)},{...env,FIREBASE_PROJECT_ID:'staging'},...flags.map(k=>({...env,[k]:'enabled'}))])assert.equal((await m.worker.fetch(req(),e)).status,404);
+ for(const e of [{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:undefined},{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:now+'.'+'a'.repeat(64)},{...env,N99_PRODUCTION_PREFLIGHT_TOKEN:(now+1800001)+'.'+'a'.repeat(64)},{...env,FIREBASE_PROJECT_ID:'staging'},...flags.map(k=>({...env,[k]:'enabled'})),...flags.map(k=>({...env,[k]:undefined}))])assert.equal((await m.worker.fetch(req(),e)).status,404);
  for(const r of [req('wrong'),req(token,'http://internal.test/internal/preflight'),req(token,undefined,'POST')])assert.equal((await m.worker.fetch(r,env)).status,404);
  assert.equal(m.calls.length,0);
  await assert.rejects(productionWriterToken(env,now+10000,{fetcher:m.fetcher,clock}));
