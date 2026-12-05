@@ -6,6 +6,7 @@ import {createPaymeService} from './payme-service.mjs';
 import {firestorePaymeAtomic} from './payme-firestore.mjs';
 import {sweepPaymeReservations} from './payme-expiry.mjs';
 import {createFirestoreApi} from './firestore-api.mjs';
+import {createProductionMedia,MEDIA_PATH} from './production-media.mjs';
 import {remainingBudget,boundedJson} from './staging-worker.mjs';
 const EMAIL='n99-production-writer@optovikn99.iam.gserviceaccount.com';
 const fail=()=>{throw Object.assign(Error('production-unavailable'),{status:503});};
@@ -136,6 +137,7 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
   runner:async(env,deadline,onTiming)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock,onTiming}),
   paymeEnabled:productionPaymentsConfigured,fiscalRequired:env=>productionPaymentsConfigured(env)&&env.N99_PAYME_FISCAL==='enabled'
  });
+ const media=createProductionMedia({enabled:productionWorkerEnabled,clock,fetcher,authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),runner:async(env,deadline)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock})});
  return {async scheduled(_event,env){
   if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||env.N99_PRODUCTION_PAYME_EXPIRY!=='enabled')return;
   // No public route. Keep production batches small and share a bounded sweep deadline.
@@ -152,6 +154,7 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
   return result;
  },async fetch(request,env){
   const path=new URL(request.url).pathname;
+  if(path===MEDIA_PATH)return media(request,env);
   if(path===authStatusPath){
    const status=paymeAuthStatus(request,env,clock());
    return status?new Response(JSON.stringify(status),{status:200,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}}):json({error:'not-found'},404);
