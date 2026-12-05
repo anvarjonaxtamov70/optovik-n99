@@ -92,9 +92,8 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Bundle explicit cash-only production mode (build only, never publish)
         run: |
-          npx expo export --platform web --output-dir dist/production-web
-          npx expo export --platform android --output-dir dist/production-android
-          npx expo export --platform ios --output-dir dist/production-ios
+          node scripts/build-production-release-artifacts.mjs cash enabled "$(git rev-parse HEAD)" BUILD_ONLY_NOT_PUBLISH
+          node -e "const m=require('./n99-release-artifacts/manifest.json'); if(m.published!==false || m.productionAuthorized!==false || m.mode!=='cash' || !m.artifacts.length) process.exit(1)"
 
   production-payme-build:
     runs-on: ubuntu-latest

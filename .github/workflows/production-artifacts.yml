@@ -1,0 +1,49 @@
+name: Reviewed production artifacts (build only)
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_commit:
+        description: Exact 40-character reviewed commit on selected branch
+        required: true
+        type: string
+      mode:
+        description: Cash or separate native Payme export
+        type: choice
+        options: [cash, payme]
+        default: cash
+      media:
+        description: Include secure photo upload capability in export
+        type: choice
+        options: [disabled, enabled]
+        default: disabled
+      confirm_build_only:
+        description: Build artifacts only; no deployment or activation
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  artifacts:
+    if: ${{ inputs.confirm_build_only == true && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/integration/studio-payme-staging') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build reviewed configuration (never publish)
+        env:
+          MODE: ${{ inputs.mode }}
+          MEDIA: ${{ inputs.media }}
+          REVIEWED_COMMIT: ${{ inputs.reviewed_commit }}
+          N99_PUBLIC_RELEASE_MERCHANT_ID: ${{ inputs.mode == 'payme' && vars.N99_PUBLIC_RELEASE_MERCHANT_ID || '' }}
+        run: node scripts/build-production-release-artifacts.mjs "$MODE" "$MEDIA" "$REVIEWED_COMMIT" BUILD_ONLY_NOT_PUBLISH
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n99-reviewed-export-${{ inputs.mode }}-${{ github.sha }}
+          path: n99-release-artifacts/
+          if-no-files-found: error
+          retention-days: 7

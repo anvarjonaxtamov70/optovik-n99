@@ -62,3 +62,6 @@ firestore-debug.log
 
 # Optional local-only studio runtime and model (never commit binaries)
 /public/studio-local/assets/
+
+# Local reviewed release exports
+/n99-release-artifacts/
