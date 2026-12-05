@@ -17,8 +17,9 @@ import { PressableScale, PressOverlay } from '../components/ui/PressableScale';
 import { Txt } from '../components/ui/Txt';
 import type { DeliveryKind } from '../domain/cart';
 import { distanceKm, formatKm, isValidLatLng } from '../domain/geo';
-import { fullAddress, PAYMENTS_SOON, SHOW_SOON_PAYMENTS, validateCheckout, type CheckoutForm } from '../domain/order';
+import { fullAddress, PAYMENTS_SOON, SHOW_SOON_PAYMENTS, validateCheckout, type CheckoutForm, type PaymentMethod } from '../domain/order';
 import { useT, type TKey } from '../i18n';
+import { paymeClientBuild, productionPaymeBuild } from '../lib/orderBackend';
 import { haptic } from '../lib/haptics';
 import { openMap } from '../lib/links';
 import { saveProfile, useAccount, useProfile, useUid } from '../state/account';
@@ -54,6 +55,8 @@ export default function CheckoutScreen() {
   const [contact, setContact] = useState({ ism: profile.name, telefon: profile.phone, izoh: '' });
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [payment,setPayment]=useState<PaymentMethod>('naqd');
+  const paymentEnabled=paymeClientBuild && !!uid && owner===uid;
   const [error, setError] = useState<string | null>(null);
   const done = useRef(false);
   const barSpace = useFloatingBarSpace(20);
@@ -80,7 +83,7 @@ export default function CheckoutScreen() {
     if (Object.keys(errors).length) { haptic.warning(); return; }
     setBusy(true);
     try {
-      const res = await placeOrder(lines, summary, order, lang);
+      const res = await placeOrder(lines, summary, order, lang, paymentEnabled?payment:'naqd');
       done.current = true;
       haptic.success();
       const courier = kind === 'kuryer';
@@ -89,7 +92,8 @@ export default function CheckoutScreen() {
         address: courier ? draft.manzil : profile.address, apartment: courier ? draft.xonadon : profile.apartment,
         landmark: courier ? draft.moljal : profile.landmark, lat: courier ? draft.lat : profile.lat, lng: courier ? draft.lng : profile.lng,
       },res.uid).catch(()=>{});
-      router.replace({ pathname: '/order-success', params: { id: res.id, raqam: String(res.raqam), phone: res.phone } });
+      if(res.payment==='payme')router.replace({pathname:'/orders/[id]',params:{id:res.id}});
+      else router.replace({ pathname: '/order-success', params: { id: res.id, raqam: String(res.raqam), phone: res.phone } });
     } catch (e) {
       haptic.warning();
       const reason = e instanceof PlaceOrderError ? e.reason : 'unknown';
@@ -146,16 +150,21 @@ export default function CheckoutScreen() {
         </Step>
 
         <Step n={3} title={t('checkout.payment')}>
-          <View style={[styles.pay, styles.payOn]} accessibilityRole="radio" accessibilityState={{ checked: true }} aria-checked accessibilityLabel={t('checkout.cash')}>
+          <PressableScale style={[styles.pay,payment==='naqd'?styles.payOn:styles.payOff]} disabled={busy} onPress={()=>setPayment('naqd')} accessibilityRole="radio" accessibilityState={{checked:payment==='naqd'}} accessibilityLabel={t('checkout.cash')}>
             <View style={[styles.payIcon, { backgroundColor: colors.successSoft }]}><Icon name="cash-outline" size={22} color={colors.success} /></View>
             <View style={styles.flex}>
               <Txt variant="bodyStrong">{t('checkout.cash')}</Txt>
               <Txt variant="small">{t('checkout.cashSub')}</Txt>
             </View>
-            <Radio checked />
-          </View>
+            <Radio checked={payment==='naqd'} />
+          </PressableScale>
+          {paymentEnabled ? <PressableScale style={[styles.pay,payment==='payme'?styles.payOn:styles.payOff]} disabled={busy} onPress={()=>setPayment('payme')} accessibilityRole="radio" accessibilityState={{checked:payment==='payme'}} accessibilityLabel={t(productionPaymeBuild?'payme.title':'payme.testTitle')}>
+            <View style={styles.payIcon}><Txt style={[styles.brand,{color:PAY_BRANDS.payme.color}]}>P</Txt></View>
+            <View style={styles.flex}><Txt variant="bodyStrong">{t(productionPaymeBuild?'payme.title':'payme.testTitle')}</Txt><Txt variant="small">{t(productionPaymeBuild?'payme.liveHint':'payme.testHint')}</Txt></View>
+            <Radio checked={payment==='payme'}/>
+          </PressableScale>:null}
           {/* Onlayn to'lov MCHJ ulangach yoqiladi; hozircha ko'rinadi, lekin tanlab bo'lmaydi. */}
-          {SHOW_SOON_PAYMENTS ? PAYMENTS_SOON.map((id) => (
+          {SHOW_SOON_PAYMENTS ? PAYMENTS_SOON.filter(id=>id!=='payme'||!paymentEnabled).map((id) => (
             <View key={id} style={[styles.pay, styles.payOff]} accessibilityRole="radio" accessibilityState={{ checked: false, disabled: true }} aria-checked={false} aria-disabled
               accessibilityLabel={`${PAY_BRANDS[id].name}, ${t('checkout.soon')}`}>
               <View style={styles.payIcon}><Txt style={[styles.brand, { color: PAY_BRANDS[id].color }]}>{PAY_BRANDS[id].name[0]}</Txt></View>
@@ -163,7 +172,7 @@ export default function CheckoutScreen() {
               <Pill text={t('checkout.soon')} tone="muted" />
             </View>
           )) : null}
-          {SHOW_SOON_PAYMENTS ? <Txt variant="tiny" style={styles.payNote}>{t('checkout.paySoonNote')}</Txt> : null}
+          {SHOW_SOON_PAYMENTS ? <Txt variant="tiny" style={styles.payNote}>{t(paymentEnabled?'checkout.clickSoonNote':'checkout.paySoonNote')}</Txt> : null}
         </Step>
 
         <Step n={4} title={t('checkout.comment')}>

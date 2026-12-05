@@ -2,12 +2,13 @@
 // Never call directly from a client, or alongside a second inventory authority.
 import { paths } from './firestore-orders.mjs';
 import {customerOrderView} from './firestore-order-view.mjs';
+import {validateProductFiscal} from './payme-fiscal.mjs';
 const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const fail=(code,status=400)=>{throw Object.assign(new Error(code),{status});};
 const ok=(v,code,status)=>{if(!v)fail(code,status);};
 const stringLimits={nomi:160,birlik:20,artikul:80,brend:60,model:300,tavsif:5000,rasm:2000};
-const optional=new Set([...Object.keys(stringLimits).filter(k=>k!=='nomi'),'eskiNarx','rasmlar','ommabop','yangi','tartib']);
+const optional=new Set([...Object.keys(stringLimits).filter(k=>k!=='nomi'),'eskiNarx','rasmlar','ommabop','yangi','tartib','fiscal']);
 const editable=new Set(['nomi','narxi','qoldiq',...optional]);
 function image(v){return typeof v==='string'&&v.length<=2000&&/^https:\/\/\S+$/.test(v);}
 function validateProduct(p){
@@ -19,6 +20,7 @@ function validateProduct(p){
     if(k==='rasmlar')ok(Array.isArray(v)&&v.length<=8&&v.every(image),'invalid-images');
     if(['ommabop','yangi','archived'].includes(k))ok(typeof v==='boolean','invalid-product');
     if(k==='tartib')ok(Number.isFinite(v),'invalid-product');
+    if(k==='fiscal')validateProductFiscal(v);
   }
 }
 async function requireAdmin(tx,actor){ok(await tx.get(paths.admin(actor))===true,'forbidden',403);}

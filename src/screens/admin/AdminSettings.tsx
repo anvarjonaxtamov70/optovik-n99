@@ -1,17 +1,18 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { KeyboardAvoidingView, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAdminShell } from '../../components/admin/AdminShell';
 import { BottomBar, barButton } from '../../components/ui/BottomBar';
 import { Button } from '../../components/ui/Button';
-import { Card, SwitchRow } from '../../components/ui/Controls';
+import { Card, Chip, SwitchRow } from '../../components/ui/Controls';
 import { Field, PhoneField } from '../../components/ui/Field';
 import { goBack, Header } from '../../components/ui/Header';
 import { Txt } from '../../components/ui/Txt';
 import { legalErrors, readMediaKey, type ShopSettings } from '../../domain/content';
 import { useT } from '../../i18n';
+import { usesFirestoreBackend } from '../../lib/orderBackend';
 import { haptic } from '../../lib/haptics';
 import { saveMediaKey, saveSettings, useMediaKey } from '../../state/admin';
 import { useSettings } from '../../state/catalog';
@@ -26,7 +27,7 @@ export default function AdminSettings() {
 
 function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialKey: string; secure: boolean }) {
   const insets = useSafeAreaInsets();
-  const { t, money } = useT();
+  const { t, money, lang, setLang } = useT();
   const { sidebar } = useAdminShell();
   const { width } = useWindowDimensions();
   const wide = width >= layout.wide;
@@ -38,7 +39,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
   const set = (patch: Partial<ShopSettings>) => setS((x) => ({ ...x, ...patch }));
   const num = (v: string) => parseInt(v.replace(/\D/g, '') || '0', 10);
   const digits = (v: string) => v.replace(/\D/g, '');
-  const keyError = key && !readMediaKey(key) ? t('admin.settings.mediaKeyBad') : null;
+  const keyError = !usesFirestoreBackend && key && !readMediaKey(key) ? t('admin.settings.mediaKeyBad') : null;
   const legal = legalErrors(s);
   // Xato faqat «Saqlash» bosilgandan keyin ko'rsatiladi — raqam yozilayotganda qizarib turmaydi.
   const err = (k: keyof typeof legal, text: string) => (touched && legal[k] ? text : null);
@@ -56,7 +57,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
       return;
     }
     try {
-      if (key !== initialKey) await saveMediaKey(key);
+      if (!usesFirestoreBackend && key !== initialKey) await saveMediaKey(key);
       haptic.success();
       showToast(t('admin.settings.saved'), { kind: 'success' });
       goBack('/admin');
@@ -126,6 +127,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
           hint={t('admin.settings.vatHint')} />
       </Card>
 
+      {!usesFirestoreBackend && <>
       <Txt variant="h3">{t('admin.settings.media')}</Txt>
       <Card style={styles.gap}>
         <Txt variant="small">{t('admin.settings.mediaHint')}</Txt>
@@ -133,6 +135,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
           placeholder="a1b2c3d4e5f6…" error={keyError} />
         {!secure ? <Txt variant="smallStrong" color={colors.warning}>{t('admin.settings.mediaInsecure')}</Txt> : null}
       </Card>
+      </>}
     </View>
   );
 
@@ -141,6 +144,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
       <Header title={t('admin.settings')} back={!sidebar} />
       <KeyboardAvoidingView style={styles.root} behavior="padding">
         <ScrollView contentContainerStyle={[styles.body, wide && styles.bodyWide, { paddingBottom: insets.bottom + 110 }]} keyboardShouldPersistTaps="handled">
+          {Platform.OS==='web'&&<Card style={styles.gap}><Txt variant="h3">{t('lang.title')}</Txt><View style={{flexDirection:'row',gap:8}}><Chip label={t('lang.uz')} selected={lang==='uz'} onPress={()=>setLang('uz')}/><Chip label={t('lang.ru')} selected={lang==='ru'} onPress={()=>setLang('ru')}/></View></Card>}
           {wide ? <View style={styles.columns}>{shop}{rest}</View> : <>{shop}{rest}</>}
         </ScrollView>
       </KeyboardAvoidingView>

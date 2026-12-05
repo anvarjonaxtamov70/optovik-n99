@@ -24,6 +24,7 @@ export function normalizeStudioDraft(raw) {
   const data = record(raw) ? raw : {};
   return {
     nomi: clean(data.nomi, 160),
+    ...(Object.hasOwn(data,'nomiRu')?{nomiRu:clean(data.nomiRu,160)}:{}),
     brend: clean(data.brend, 60),
     artikul: clean(data.artikul, 80),
     modelSuggestion: clean(data.modelSuggestion, 300),

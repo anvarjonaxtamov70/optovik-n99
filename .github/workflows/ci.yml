@@ -1,7 +1,7 @@
 name: Mobile and rules checks
 on:
   pull_request:
-    branches: [master]
+    branches: [master, 'integration/studio-payme-staging']
   push:
     branches: [master]
 permissions:
@@ -72,3 +72,47 @@ jobs:
         if: failure()
         run: |
           if [ -f firestore-debug.log ]; then tail -n 100 firestore-debug.log; fi
+
+  production-cash-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPO_PUBLIC_N99_ENV: production
+      EXPO_PUBLIC_N99_BACKEND: firestore-production
+      EXPO_PUBLIC_N99_PRODUCTION_CLIENT: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_MEDIA: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN: https://optovik-n99-business-gateway.anvarjonaxtamov.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
+      - name: Bundle explicit cash-only production mode (build only, never publish)
+        run: |
+          node scripts/build-production-release-artifacts.mjs cash enabled "$(git rev-parse HEAD)" BUILD_ONLY_NOT_PUBLISH
+          node -e "const m=require('./n99-release-artifacts/manifest.json'); if(m.published!==false || m.productionAuthorized!==false || m.mode!=='cash' || !m.artifacts.length) process.exit(1)"
+
+  production-payme-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPO_PUBLIC_N99_ENV: production
+      EXPO_PUBLIC_N99_BACKEND: firestore-production
+      EXPO_PUBLIC_N99_PRODUCTION_CLIENT: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN: https://optovik-n99-business-gateway.anvarjonaxtamov.workers.dev
+      EXPO_PUBLIC_N99_PRODUCTION_PAYME: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_PAYME_MERCHANT_ID: '000000000000000000000001'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Bundle separately gated payment mode with synthetic merchant (never publish)
+        run: |
+          npx expo export --platform android --output-dir dist/production-payme-android
+          npx expo export --platform ios --output-dir dist/production-payme-ios

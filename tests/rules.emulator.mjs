@@ -286,3 +286,20 @@ test('catalog archive preserves the original product and its inventory', async (
   ok(await req(path, { method: 'PATCH', auth: OWNER, body: { qoldiq: 6, revision: 3 } }), 'stock correction remains possible');
   assert.equal((await req(path)).body.archived, true);
 });
+
+test('maintenance freeze blocks legacy client and admin writes while preserving read permissions',async()=>{
+ const frozen=readFileSync(new URL('../database.freeze.rules.json',import.meta.url),'utf8');
+ const original=readFileSync(new URL('../database.rules.json',import.meta.url),'utf8');
+ const install=async body=>{const r=await fetch(`${base}/.settings/rules.json?ns=${NS}`,{method:'PUT',headers:{Authorization:'Bearer owner'},body});assert.equal(r.status,200,await r.text());};
+ await install(frozen);
+ try{
+  ok(await req('tovarlar'),'public catalog remains readable');
+  ok(await req('orders/alice',{auth:ALICE}),'own order history remains readable');
+  denied(await req('orders/alice',{auth:BOB}),'private order still private');
+  denied(await req('tovarlar/dvigatel/oil',{method:'PATCH',auth:OWNER,body:{qoldiq:1}}),'admin catalog write frozen');
+  denied(await req('settings/shop',{method:'PATCH',auth:OWNER,body:{courierFee:1}}),'admin settings frozen');
+  denied(await req('orders/bob/b1/adminIzoh',{method:'PUT',auth:OWNER,body:'frozen'}),'admin order write frozen');
+  denied(await req('customers/alice/profile',{method:'PUT',auth:ALICE,body:{name:'Alice',phone:'+998901234567'}}),'profile write frozen');
+  denied(await place(token('freeze-customer'),'freeze-customer','freeze1'),'customer order frozen');
+ }finally{await install(original);}
+});

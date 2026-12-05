@@ -1,6 +1,7 @@
 // Firestore REST transaction runner for the isolated staging project only.
 // No service key, client token or credentials are stored here. Never import from the app.
 const STAGING_DATABASE='projects/optovik-n99-staging/databases/(default)';
+const PRODUCTION_DATABASE='projects/optovikn99/databases/(default)';
 const fail=(message,status=503)=>{throw Object.assign(new Error(message),{status});};
 const documentPath=path=>{
   if(typeof path!=='string'||!/^n99[A-Za-z]+\/[A-Za-z0-9_%.!~*'()-]+(?:\/products\/[A-Za-z0-9_%.!~*'()-]+)?$/.test(path))fail('invalid-document-path',400);
@@ -9,22 +10,98 @@ const documentPath=path=>{
 export function firestoreRunner({token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   return makeRunner({token,deadline,fetcher,clock,onTiming,database:STAGING_DATABASE,origin:'https://firestore.googleapis.com'});
 }
+// Separate fixed production target. This adapter is read-only even if a caller
+// requests write mode; no production mutation path is introduced.
+export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  return task=>run(task,{readOnly:true});
+}
+// Internal production transaction capability. No entrypoint or writer credentials
+// are provided here. Every operation rechecks the cutover marker in its transaction.
+export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
+  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_AUTH!=='enabled'||env?.N99_PRODUCTION_WRITES!=='enabled'||(env?.N99_PAYME_MODE!=='disabled'&&!productionPaymeEnabled(env))||typeof release!=='string'||!/^[a-f0-9]{32}$/.test(release)||typeof source!=='string'||!/^[a-f0-9]{64}$/.test(source))fail('production-writes-disabled');
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  const markerPath='n99Settings/dataset';
+  return (task,initialPaths=[],options={})=>{
+    if(!Array.isArray(initialPaths)||initialPaths.includes(markerPath)||options.paymeStatement)fail('invalid-production-operation');
+    return run(async tx=>{
+      const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
+      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
+      const paymentApproved=productionPaymeEnabled(env)&&productionPaymeMarkerMatches(marker,env);
+      if((options.paymentRequired===true||options.newPayment===true)&&!paymentApproved)fail('production-payme-cutover-required');
+      if(options.newPayment===true&&marker.payme.state!=='active')fail('payment-disabled',409);
+      const guarded={...tx,set(path,value){
+        // Explicit business allowlist. Never modify activation, admins or payment ledger.
+        const mediaPath=path==='n99MediaQuota/global'||/^n99MediaQuota\/admin_[^/]+$/.test(path);
+        if(options.mediaUpload===true){if(env.N99_PRODUCTION_MEDIA!=='enabled'||!mediaPath)fail('production-write-forbidden',403);return tx.set(path,value);}
+        const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
+        if(!allowed)fail('production-write-forbidden',403);
+        if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd'&&!(value?.order?.tolov==='payme'&&paymentApproved))fail('production-payment-disabled',409);
+        return tx.set(path,value);
+      }};
+      return task(guarded,initialPaths.length?initial:undefined);
+    },{readOnly:options.readOnly===true});
+  };
+}
+// Merchant-only capability; the trusted production entrypoint supplies authentication.
+// Separate approval from the cash cutover; no client may select this runner.
+export function productionPaymeEnabled(env){
+  return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&env?.N99_PRODUCTION_PAYME==='enabled'&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
+}
+function productionPaymeMarkerMatches(marker,env){
+  const p=marker?.payme;
+  return ['active','draining'].includes(p?.state)&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
+}
+export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
+  if(!productionPaymeEnabled(env))fail('production-payme-disabled');
+  const release=env.N99_PRODUCTION_CUTOVER_ID,source=env.N99_PRODUCTION_SOURCE_SHA256;
+  const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  const markerPath='n99Settings/dataset';
+  return (task,initialPaths=[],options={})=>{
+    if(!Array.isArray(initialPaths)||initialPaths.length!==0||options.paymeStatement===true&&options.readOnly!==true)fail('invalid-production-payme-operation');
+    return run(async tx=>{
+      const marker=await tx.get(markerPath);
+      if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1||!productionPaymeMarkerMatches(marker,env))fail('production-payme-cutover-required');
+      const allowed=path=>typeof path==='string'&&(/^n99Orders\/[-_A-Za-z0-9]{20}$/.test(path)||/^n99PaymeTransactions\/[-_A-Za-z0-9]{1,128}$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path));
+      const validate=path=>{if(!allowed(path))fail('production-payme-path-forbidden',403);};
+      const guarded={
+        acceptNewPayments:marker.payme.state==='active',
+        get(path){validate(path);return tx.get(path);},
+        getAll(paths){if(!Array.isArray(paths))fail('invalid-read-batch');paths.forEach(validate);return tx.getAll(paths);},
+        query(q){
+          if(options.readOnly!==true||!Array.isArray(q?.from)||q.from.length!==1||q.from[0]?.collectionId!=='n99PaymeTransactions'||q.from[0].allDescendants===true)fail('production-payme-query-forbidden',403);
+          return tx.query(q);
+        },
+        set(path,value){
+          validate(path);
+          if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='payme')fail('production-payme-order-required',409);
+          if(path.startsWith('n99PaymeTransactions/')&&value?.id!==path.split('/')[1])fail('production-payme-ledger-mismatch',409);
+          return tx.set(path,value);
+        }
+      };
+      return task(guarded);
+    },{readOnly:options.readOnly===true,paymeStatement:options.paymeStatement===true});
+  };
+}
 // Explicit disposable emulator only; cannot select a remote endpoint or project.
 export function isLocalFirestoreHost(host){return host==='127.0.0.1:8080'||host==='localhost:8080';}
 export function localFirestoreRunner({host,deadline}){
   if(!isLocalFirestoreHost(host))fail('local-emulator-required');
-  return makeRunner({token:'owner',deadline,fetcher:fetch,clock:Date.now,database:'projects/demo-n99-firestore/databases/(default)',origin:'http://'+host});
+  return makeRunner({token:'owner',deadline,fetcher:fetch,clock:Date.now,database:'projects/demo-n99-firestore/databases/(default)',origin:'http://'+host,localEmulator:true});
 }
-function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
+function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,localEmulator=false,rejectRedirects=false}){
   const BASE=origin+'/v1/'+database+'/documents';
   const name=path=>database+'/documents/'+path;
   if(typeof token!=='string'||!token||!Number.isSafeInteger(deadline))fail('invalid-runner');
-  async function request(url,body,method='POST',cap=8000){
+  // The local emulator can hold contended locks for up to 30 seconds. Only the
+  // explicitly loopback demo runner gets extra time; remote request limits stay unchanged.
+  async function request(url,body,method='POST',cap=localEmulator?35000:8000){
     const ms=Math.min(cap,deadline-clock());
     if(ms<=0)fail('request-deadline');
     const phase={beginTransaction:'fs_begin',batchGet:'fs_read',runQuery:'fs_query',commit:'fs_commit',rollback:'fs_rollback'}[url.slice(BASE.length+1)];
     const started=performance.now();
-    try{return await fetcher(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Cache-Control':'no-store'},...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(ms)});}
+    try{return await fetcher(url,{method,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Cache-Control':'no-store'},...(rejectRedirects?{redirect:'error'}:{}),...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(ms)});}
     catch(error){if(error?.name==='TimeoutError'||error?.name==='AbortError')throw Object.assign(new Error('firestore-request-timeout'),{status:503,phase});throw Object.assign(new Error('firestore-network'),{status:503,phase});}
     finally{if(phase&&onTiming){try{onTiming(phase,Math.max(0,performance.now()-started));}catch{/* diagnostics must not alter transaction outcome */}}}
   }
@@ -35,7 +112,9 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
     if(detail?.error?.status==='ABORTED')throw Object.assign(new Error('transaction-conflict'),{status:409,phase});
     throw Object.assign(new Error(message),{status:503,phase});
   };
-  return async (task,{readOnly=false}={})=>{
+  return async (task,{readOnly=false,paymeStatement=false}={})=>{
+    if(paymeStatement&&!readOnly)fail('read-only-transaction');
+    const readBudget=paymeStatement?1002:56;
     for(let attempt=0;attempt<4;attempt++){
       let transaction,committing=false;
       try{
@@ -51,7 +130,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
           if(writes.size)fail('read-after-write');
           if(!Array.isArray(paths)||!paths.length||paths.length>56||new Set(paths).size!==paths.length)fail('invalid-read-batch');
           reads+=paths.length;
-          if(reads>56)fail('read-limit');
+          if(reads>readBudget)fail('read-limit');
           const names=paths.map(path=>{documentPath(path);return name(path);});
           const requested=new Set(names),results=new Map();
           const res=await request(BASE+':batchGet',{documents:names,transaction});
@@ -77,7 +156,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
           query:async (structuredQuery)=>{
             if(writes.size)fail('read-after-write');
             const limit=structuredQuery?.limit;
-            if(!Number.isSafeInteger(limit)||limit<1||reads+limit>56)fail('read-limit');
+            if(!Number.isSafeInteger(limit)||limit<1||reads+limit>readBudget)fail('read-limit');
             reads+=limit;
             const res=await request(BASE+':runQuery',{structuredQuery,transaction});
             await check(res,'fs_query','query-read');
@@ -119,14 +198,15 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming}){
         const res=await request(BASE+':commit',{transaction,writes:[...writes.values()]});
         if(res.status===409){
           const detail=await res.json().catch(()=>null);
-          if(detail?.error?.status==='ABORTED'){committing=false;fail('transaction-conflict',409);}
+          if(detail?.error?.status==='ABORTED'){committing=false;throw Object.assign(new Error('transaction-conflict'),{status:409,phase:'fs_commit'});}
         }
         if(!res.ok)throw Object.assign(new Error('transaction-commit'),{status:503,phase:'fs_commit'});
         return value;
       }catch(error){
         if(transaction&&!committing){try{await request(BASE+':rollback',{transaction},'POST',1200);}catch{/* preserve original failure */}}
         if(!committing&&error?.status===409&&error.message==='transaction-conflict'){
-          if(attempt<3&&deadline-clock()>1500){await new Promise(resolve=>setTimeout(resolve,50*(2**attempt)+Math.floor(Math.random()*50)));continue;}
+          const delay=localEmulator?250*(2**attempt)+Math.floor(Math.random()*750):50*(2**attempt)+Math.floor(Math.random()*50);
+          if(attempt<3&&deadline-clock()>1500+delay){await new Promise(resolve=>setTimeout(resolve,delay));continue;}
           throw Object.assign(new Error('transaction-conflict'),{status:503,phase:error.phase});
         }
         throw error;
@@ -143,6 +223,11 @@ export function documentFields(path,value,payload=JSON.stringify(value)){
   const int=(k,v)=>{if(!Number.isSafeInteger(v))fail('invalid-query-field');fields[k]={integerValue:String(v)};};
   if(path.startsWith('n99Orders/')&&value?.index){
     str('uid',value.index.uid);str('status',value.index.holat);int('createdAt',value.index.createdAt);int('raqam',value.index.raqam);
+  }
+  if(path.startsWith('n99PaymeTransactions/')){
+    int('providerTime',value.time);
+    // Sparse index: only pending transactions are eligible for expiration.
+    if(value.state===1)int('pendingExpiry',value.time+43200000);
   }
   if(path.startsWith('n99Categories/')){
     str('name',value.nomi);int('price',value.narxi);int('stock',value.qoldiq);

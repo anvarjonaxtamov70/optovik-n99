@@ -2,6 +2,7 @@ import { router, usePathname, type Href } from 'expo-router';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
+import { fiscalTestBuild } from '../../lib/orderBackend';
 import { useT, type TKey } from '../../i18n';
 import { adminSignOut, useAccount } from '../../state/account';
 import { useAdminOrders } from '../../state/orders';
@@ -24,12 +25,14 @@ const ITEMS: Item[] = [
   { href: '/admin/orders', match: /^\/admin\/orders?(\/|$)/, label: 'admin.orders', icon: 'receipt-outline', active: 'receipt', badge: 'fresh' },
   { href: '/admin/products', match: /^\/admin\/products?(\/|$)/, label: 'admin.products', icon: 'cube-outline', active: 'cube' },
   { href: '/admin/banners', match: /^\/admin\/banners?(\/|$)/, label: 'admin.banners', icon: 'images-outline', active: 'images' },
+  ...(fiscalTestBuild ? [{ href: '/admin/fiscal', match: /^\/admin\/fiscal\/?$/, label: 'fiscal.title', icon: 'receipt-outline', active: 'receipt' } as Item] : []),
+  ...(fiscalTestBuild ? [{ href: '/admin/fiscal-roles', match: /^\/admin\/fiscal-roles\/?$/, label: 'fiscal.rolesTitle', icon: 'settings-outline', active: 'settings' } as Item] : []),
   { href: '/admin/settings', match: /^\/admin\/settings(\/|$)/, label: 'admin.settings', icon: 'settings-outline', active: 'settings' },
 ];
 
 /** Noutbuk uchun chap menyu: bo'limlar, yangi buyurtmalar soni, chiqish. */
 export function AdminSidebar() {
-  const { t } = useT();
+  const { t, lang, setLang } = useT();
   const pathname = usePathname();
   const account = useAccount();
   const { orders } = useAdminOrders(300);
@@ -63,6 +66,8 @@ export function AdminSidebar() {
       </View>
       <View style={styles.flex} />
       <View style={styles.footer}>
+        <Txt variant="tiny" style={styles.email}>{t('lang.title')}</Txt>
+        <View style={styles.languages}>{(['uz','ru'] as const).map(value=><Pressable key={value} accessibilityRole="button" accessibilityState={{selected:lang===value}} accessibilityLabel={t(value==='uz'?'lang.uz':'lang.ru')} onPress={()=>setLang(value)} style={[styles.language,lang===value&&styles.itemOn]}><Txt variant="smallStrong" color={lang===value?colors.primary:colors.muted}>{t(value==='uz'?'lang.uz':'lang.ru')}</Txt></Pressable>)}</View>
         {account.email ? <Txt variant="tiny" numberOfLines={1} style={styles.email}>{account.email}</Txt> : null}
         <NavItem label={t('admin.signOut')} icon="log-out-outline" danger onPress={() => void adminSignOut()} />
       </View>
@@ -95,5 +100,7 @@ const styles = StyleSheet.create({
   badge: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: colors.sale, alignItems: 'center', justifyContent: 'center' },
   badgeText: { lineHeight: 14 },
   footer: { gap: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, paddingTop: 12 },
+  languages: {flexDirection:'row',gap:4},
+  language: {flex:1,minHeight:40,alignItems:'center',justifyContent:'center',borderRadius:radius.sm},
   email: { paddingHorizontal: 12 },
 });
