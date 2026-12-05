@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sealBackup} from '../scripts/backup-crypto.mjs';
+import {reviewProductionReadiness} from '../scripts/production-readiness-review.mjs';
+import {randomBytes} from 'node:crypto';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+const fiscal={mxik:'00000000000000001',packageCode:'1234',vatPercent:0};
+const root=()=>({tovarlar:{test:{item:{nomi:'Synthetic private name',narxi:100,qoldiq:0,fiscal},archived:{nomi:'Archived',narxi:100,qoldiq:0,archived:true}}},settings:{shop:{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0},private:{secret:'private-value'}}});
+const manifest=()=>({version:1,templates:[{id:'t',label:'Synthetic',approvalRef:'synthetic-only',fiscal}],assignments:[{cat:'test',id:'item',expectedName:'Synthetic private name',expectedRevision:0,templateId:'t'}]});
+function run(r,m){const key=randomBytes(32),b=sealBackup(Buffer.from(JSON.stringify(r)),key);return reviewProductionReadiness(b,key,m);}
+test('joint offline review checks all active products including zero stock and never grants production readiness',()=>{const report=run(root(),manifest());assert.equal(report.offlineReviewPassed,true);assert.equal(report.fiscal.zeroStockActive,1);assert.equal(report.fiscal.archived,1);assert.equal(report.classification.covered,1);assert.equal(report.migration.totalWrites,4);assert.equal(report.productionReady,false);assert.equal(report.productionWrites,0);assert.ok(!JSON.stringify(report).includes('private'));});
+test('missing classifications are not silently supplied by a syntactically valid template',()=>{const r=root();delete r.tovarlar.test.item.fiscal;const out=run(r,manifest());assert.equal(out.classification.planSafe,true);assert.equal(out.fiscal.missing,1);assert.equal(out.offlineReviewPassed,false);assert.ok(out.blockers.includes('catalog-fiscal-format-incomplete'));});
+test('missing, stale and malformed review manifests block offline review',()=>{for(const m of [undefined,{version:1}, {...manifest(),assignments:[{...manifest().assignments[0],expectedRevision:1}]}])assert.equal(run(root(),m).offlineReviewPassed,false);});
+test('unknown source roots and migration write capacity are exposed as blockers',()=>{const r=root();r.unknown={private:'hidden'};assert.ok(run(r,manifest()).blockers.includes('unreviewed-exclusions'));const big=root();for(let i=0;i<500;i++)big.tovarlar.test['p'+i]={nomi:'Synthetic',narxi:100,qoldiq:1};assert.ok(run(big).blockers.includes('migration-write-capacity-exceeded'));});
+test('corrupt encrypted backup or wrong key cannot be reviewed',()=>{const k=randomBytes(32),b=sealBackup(Buffer.from(JSON.stringify(root())),k);assert.throws(()=>reviewProductionReadiness(b,randomBytes(32)));b[b.length-1]^=1;assert.throws(()=>reviewProductionReadiness(b,k));});
+test('operator CLI reads encrypted files without emitting source data or enabling production',t=>{const dir=mkdtempSync(join(tmpdir(),'n99-ready-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const k=randomBytes(32),kp=join(dir,'test.key'),bp=join(dir,'test.n99backup'),mp=join(dir,'manifest.json');writeFileSync(kp,k.toString('base64'));writeFileSync(bp,sealBackup(Buffer.from(JSON.stringify(root())),k));writeFileSync(mp,JSON.stringify(manifest()));const cli=fileURLToPath(new URL('../scripts/review-production-readiness.mjs',import.meta.url));const run=(args)=>spawnSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:10000});const ok=run([kp,bp,mp]);assert.equal(ok.status,0,ok.stderr);assert.equal(JSON.parse(ok.stdout).productionReady,false);assert.ok(!ok.stdout.includes('private'));assert.equal(run([kp,bp]).status,2);const bad=run([kp,bp+'.missing']);assert.equal(bad.status,1);assert.equal(bad.stdout,'');});
