@@ -1,5 +1,5 @@
 import {auth} from './firebase';
-import {candidateRequest,usesFirestoreCandidate} from './orderBackend';
+import {candidateRequest,usesFirestoreBackend} from './orderBackend';
 import {CANDIDATE_CATALOG_CAP,collectPages,type Page} from '../domain/candidateBackend';
 import {candidateBannerCache,readBanners} from '../domain/content';
 import {readProduct,type Product,defaultOrder} from '../domain/products';
@@ -61,4 +61,4 @@ export async function candidateAck(path:'/v1/admin/product'|'/v1/admin/note'|'/v
  const result=await candidateRequest<{ok?:boolean;revision?:number}>(path,body,uid);
  if(path==='/v1/admin/product'?(!Number.isSafeInteger(result.revision)||Number(result.revision)<1):result.ok!==true)throw new Error('Invalid acknowledgement');
 }
-export function assertCandidate(){if(!usesFirestoreCandidate)throw new Error('Candidate disabled');}
+export function assertCandidate(){if(!usesFirestoreBackend)throw new Error('Candidate disabled');}

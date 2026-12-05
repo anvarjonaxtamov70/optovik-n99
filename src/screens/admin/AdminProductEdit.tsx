@@ -16,7 +16,7 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { Txt } from '../../components/ui/Txt';
 import { MAX_IMAGES, type Product } from '../../domain/products';
 import { appendStudioImage } from '../../domain/productStudioDraft';
-import { usesFirestoreCandidate } from '../../lib/orderBackend';
+import { usesFirestoreBackend } from '../../lib/orderBackend';
 import { CAR_MODELS, CATEGORIES, categoryLabel } from '../../domain/taxonomy';
 import { useT, type TKey } from '../../i18n';
 import { confirmAsync } from '../../lib/confirm';
@@ -71,7 +71,7 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
   const editorMounted=useRef(true);
   useEffect(()=>{editorMounted.current=true;return ()=>{editorMounted.current=false;};},[]);
   const media=useMediaKey();
-  const imageLimit=usesFirestoreCandidate?8:MAX_IMAGES;
+  const imageLimit=usesFirestoreBackend?8:MAX_IMAGES;
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [leaving, setLeaving] = useState(false);

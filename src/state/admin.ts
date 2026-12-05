@@ -3,7 +3,7 @@ import { get, onValue, push, ref, remove, serverTimestamp, set, update } from 'f
 import { LEGACY_PUBLIC_MEDIA_FIELDS, readBanners, readMediaKey, type Banner, type ShopSettings } from '../domain/content';
 import type { Product } from '../domain/products';
 import { candidateAck } from '../lib/candidateData';
-import { candidateRequest, usesFirestoreCandidate } from '../lib/orderBackend';
+import { candidateRequest, usesFirestoreBackend } from '../lib/orderBackend';
 import { retryCatalog } from './catalog';
 import { auth, db, withTimeout } from '../lib/firebase';
 import { createStore, useStore } from '../lib/store';
@@ -76,7 +76,7 @@ export async function saveProduct(f: ProductForm, existing?: Product): Promise<s
     ommabop: f.ommabop || null, yangi: f.yangi || null, tartib: f.tartib.trim() ? int(f.tartib) || 0 : null,
     revision: (existing?.revision ?? 0) + 1, updatedAt: serverTimestamp(),
   };
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');const {revision: _revision,updatedAt: _updatedAt,...patch}=value;await candidateAck('/v1/admin/product',{cat,id:key,action:existing?'edit':'create',expectedRevision:existing?existing.revision:null,patch},uid);retryCatalog();return `${cat}/${key}`;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');const {revision: _revision,updatedAt: _updatedAt,...patch}=value;await candidateAck('/v1/admin/product',{cat,id:key,action:existing?'edit':'create',expectedRevision:existing?existing.revision:null,patch},uid);retryCatalog();return `${cat}/${key}`;}
   const writes: Record<string, unknown> = {};
   if (existing && existing.kategoriya === cat) {
     for (const [k, v] of Object.entries(value)) writes[`tovarlar/${cat}/${key}/${k}`] = v;
@@ -88,7 +88,7 @@ export async function saveProduct(f: ProductForm, existing?: Product): Promise<s
 }
 
 export async function deleteProduct(p: Product) {
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/product',{cat:p.kategoriya,id:p.key,action:'archive',expectedRevision:p.revision},uid);retryCatalog();return;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/product',{cat:p.kategoriya,id:p.key,action:'archive',expectedRevision:p.revision},uid);retryCatalog();return;}
   // Keep the physical record for existing orders and stock releases.
   await withTimeout(update(ref(db, `tovarlar/${p.id}`), { archived: true, revision: p.revision + 1, updatedAt: serverTimestamp() }), 15000);
 }
@@ -101,7 +101,7 @@ export async function quickUpdate(p: Product, patch: { narxi?: number; qoldiq?: 
   for (const [value, max] of [[patch.narxi, 1_000_000_000], [patch.qoldiq, 1_000_000]] as const) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > max)) throw new Error('Invalid price or stock');
   }
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/product',{cat:p.kategoriya,id:p.key,action:'quick',expectedRevision:p.revision,patch},uid);retryCatalog();return;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/product',{cat:p.kategoriya,id:p.key,action:'quick',expectedRevision:p.revision,patch},uid);retryCatalog();return;}
   const value: Record<string, unknown> = { revision: p.revision + 1, updatedAt: serverTimestamp() };
   if (patch.qoldiq !== undefined) value.qoldiq = Math.max(0, Math.floor(patch.qoldiq));
   if (patch.narxi !== undefined) {
@@ -114,7 +114,7 @@ export async function quickUpdate(p: Product, patch: { narxi?: number; qoldiq?: 
 
 export async function saveBanner(b: Omit<Banner, 'id'>, id?: string) {
   const key = id ?? (push(ref(db, 'bannerlar')).key as string);
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/banner',{id:key,action:'save',banner:{title:b.title,text:b.text,cta:b.cta,link:b.link,theme:b.theme,order:b.order,active:b.active,...(b.image?{image:b.image}:{}),...(b.art?{art:b.art}:{})}},uid);retryCatalog();return key;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/banner',{id:key,action:'save',banner:{title:b.title,text:b.text,cta:b.cta,link:b.link,theme:b.theme,order:b.order,active:b.active,...(b.image?{image:b.image}:{}),...(b.art?{art:b.art}:{})}},uid);retryCatalog();return key;}
   await withTimeout(set(ref(db, `bannerlar/${key}`), {
     title: b.title, text: b.text, cta: b.cta, link: b.link, theme: b.theme, order: b.order, active: b.active,
     ...(b.image ? { image: b.image } : {}), ...(b.art ? { art: b.art } : {}),
@@ -123,12 +123,12 @@ export async function saveBanner(b: Omit<Banner, 'id'>, id?: string) {
 }
 
 export async function deleteBanner(id: string) {
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/banner',{id,action:'delete'},uid);retryCatalog();return;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/banner',{id,action:'delete'},uid);retryCatalog();return;}
   await withTimeout(remove(ref(db, `bannerlar/${id}`)), 15000);
 }
 
 export async function saveSettings(s: ShopSettings) {
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/shop',s,uid);retryCatalog();return;}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');await candidateAck('/v1/admin/shop',s,uid);retryCatalog();return;}
   // `set` butun tugunni almashtiradi — eski ochiq kalit maydonlari ham shu bilan o'chadi.
   await withTimeout(set(ref(db, 'settings/shop'), {
     ...s,
@@ -152,7 +152,7 @@ export const useMediaKey = () => useStore(mediaStore, (s) => s);
 /** Admin bo'limi ochiq turganda kalitni kuzatadi. Qaytgan funksiya kuzatishni to'xtatadi. */
 export function watchMediaKey(): () => void {
   // No legacy media credentials or external uploads in the synthetic candidate.
-  if(usesFirestoreCandidate){mediaStore.set({key:'',ready:true,secure:true});return ()=>{};}
+  if(usesFirestoreBackend){mediaStore.set({key:'',ready:true,secure:true});return ()=>{};}
   let offLegacy: (() => void) | null = null;
   const offPrivate = onValue(ref(db, 'settings/private/imgbbApiKey'), (snap) => {
     offLegacy?.();
@@ -168,7 +168,7 @@ export function watchMediaKey(): () => void {
 }
 
 export async function saveMediaKey(key: string) {
-  if(usesFirestoreCandidate)throw new Error('Media upload disabled in synthetic candidate');
+  if(usesFirestoreBackend)throw new Error('Media upload unavailable in Firestore release');
   const clean = key.trim();
   await withTimeout(set(ref(db, 'settings/private/imgbbApiKey'), clean ? clean : null), 15000);
 }
@@ -179,7 +179,7 @@ export async function saveMediaKey(key: string) {
  * Yangi qoidalar joylanmagan bo'lsa, hech narsa o'zgarmaydi.
  */
 export async function migrateMediaKey(): Promise<'moved' | 'nothing'> {
-  if(usesFirestoreCandidate)return 'nothing';
+  if(usesFirestoreBackend)return 'nothing';
   const shop = (await withTimeout(get(ref(db, 'settings/shop')), 15000)).val() as Record<string, unknown> | null;
   const legacy = LEGACY_PUBLIC_MEDIA_FIELDS.filter((k) => shop && k in shop);
   if (!shop || !legacy.length) return 'nothing';

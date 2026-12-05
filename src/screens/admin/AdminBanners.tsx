@@ -22,7 +22,7 @@ import {safeBannerError} from '../../domain/bannerUi';
 import { confirmAsync } from '../../lib/confirm';
 import { haptic } from '../../lib/haptics';
 import { deleteBanner, saveBanner, loadCandidateAdminBanners } from '../../state/admin';
-import { usesFirestoreCandidate } from '../../lib/orderBackend';
+import { usesFirestoreBackend } from '../../lib/orderBackend';
 import { useUid } from '../../state/account';
 import { useBanners } from '../../state/catalog';
 import { showToast } from '../../state/toast';
@@ -34,14 +34,14 @@ function useAdminBannerSource(retain=false){
  const [state,setState]=useState<{uid:string;items:Banner[];error:boolean}|null>(null);
  const [attempt,setAttempt]=useState(0);
  useFocusEffect(useCallback(()=>{
-  if(!usesFirestoreCandidate||!uid)return;
+  if(!usesFirestoreBackend||!uid)return;
   let active=true;
   if(!retain)setState(null);
   void loadCandidateAdminBanners(uid).then(items=>{if(active)setState({uid,items,error:false});}).catch(()=>{if(active)setState({uid,items:[],error:true});});
   return ()=>{active=false;};
  },[uid,attempt,retain]));
  const current=state?.uid===uid?state:null;
- return {items:usesFirestoreCandidate?(current&&!current.error?current.items:null):legacy,loading:usesFirestoreCandidate&&!current,error:usesFirestoreCandidate&&current?.error===true,retry:()=>{setState(null);setAttempt(n=>n+1);}};
+ return {items:usesFirestoreBackend?(current&&!current.error?current.items:null):legacy,loading:usesFirestoreBackend&&!current,error:usesFirestoreBackend&&current?.error===true,retry:()=>{setState(null);setAttempt(n=>n+1);}};
 }
 
 export function AdminBannerList() {
@@ -93,8 +93,8 @@ export function AdminBannerEdit() {
   const source = useAdminBannerSource();
   const {t}=useT();
   const existing = source.items?.find((b) => b.id === id);
-  if(usesFirestoreCandidate&&(source.loading||source.error||(id&&!existing)))return <View style={styles.root}><Header title={t('admin.banner.title')}/><View style={styles.body}>{source.loading?<Txt>{t('common.loading')}</Txt>:<Notice icon="images-outline" tone="warning" text={t(source.error?'admin.banner.loadError':'admin.banner.missing')} action={t('common.retry')} onAction={source.retry}/>}</View></View>;
-  return <BannerEditor key={existing?.id ?? 'new'} id={existing?.id} initial={existing ?? { ...empty, link:usesFirestoreCandidate?'catalog':empty.link, order: (source.items?.length ?? 0) }} />;
+  if(usesFirestoreBackend&&(source.loading||source.error||(id&&!existing)))return <View style={styles.root}><Header title={t('admin.banner.title')}/><View style={styles.body}>{source.loading?<Txt>{t('common.loading')}</Txt>:<Notice icon="images-outline" tone="warning" text={t(source.error?'admin.banner.loadError':'admin.banner.missing')} action={t('common.retry')} onAction={source.retry}/>}</View></View>;
+  return <BannerEditor key={existing?.id ?? 'new'} id={existing?.id} initial={existing ?? { ...empty, link:usesFirestoreBackend?'catalog':empty.link, order: (source.items?.length ?? 0) }} />;
 }
 
 function BannerEditor({ id, initial }: { id?: string; initial: Draft }) {

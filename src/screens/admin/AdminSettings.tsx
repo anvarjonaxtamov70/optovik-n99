@@ -12,6 +12,7 @@ import { goBack, Header } from '../../components/ui/Header';
 import { Txt } from '../../components/ui/Txt';
 import { legalErrors, readMediaKey, type ShopSettings } from '../../domain/content';
 import { useT } from '../../i18n';
+import { usesFirestoreBackend } from '../../lib/orderBackend';
 import { haptic } from '../../lib/haptics';
 import { saveMediaKey, saveSettings, useMediaKey } from '../../state/admin';
 import { useSettings } from '../../state/catalog';
@@ -56,7 +57,7 @@ function Form({ initial, initialKey, secure }: { initial: ShopSettings; initialK
       return;
     }
     try {
-      if (key !== initialKey) await saveMediaKey(key);
+      if (!usesFirestoreBackend && key !== initialKey) await saveMediaKey(key);
       haptic.success();
       showToast(t('admin.settings.saved'), { kind: 'success' });
       goBack('/admin');

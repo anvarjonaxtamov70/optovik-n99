@@ -16,7 +16,7 @@ import { useStore } from '../lib/store';
 import { parsePendingOrder, recoverConfirmedPending, checkoutIntent, canRetryPending } from '../domain/pendingOrder';
 import { checkoutQuote, assertQuoteMatches, readQuoteProduct } from '../domain/checkoutQuote';
 import { readSettings } from '../domain/content';
-import { candidateRequest, usesFirestoreCandidate, paymeTestBuild, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
+import { candidateRequest, usesFirestoreBackend, paymeTestBuild, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
 
 import { CANDIDATE_LIST_REFRESH_MS,CANDIDATE_DETAIL_REFRESH_MS } from '../domain/candidateBackend';
 import { candidateOrder, candidateCustomerOrders, candidateAdminOrders, candidateAck } from '../lib/candidateData';
@@ -24,7 +24,7 @@ import { reconcileCandidateTransition } from '../domain/candidateTransition';
 import { patchAdminFeed, selectAdminFeed, type AdminFeed } from '../domain/adminFeed';
 import { notifyCandidateRefresh,subscribeCandidateRefresh,type CandidateRefresh } from '../lib/candidateRefresh';
 
-const readOrderRaw=(uid:string,id:string,actor=uid)=>usesFirestoreCandidate?candidateOrder(uid,id,actor):readServerJson(`orders/${uid}/${id}`,actor);
+const readOrderRaw=(uid:string,id:string,actor=uid)=>usesFirestoreBackend?candidateOrder(uid,id,actor):readServerJson(`orders/${uid}/${id}`,actor);
 
 export type PlaceError = 'auth' | 'rules' | 'rate' | 'network' | 'empty' | 'pending-changed' | 'unknown';
 export class PlaceOrderError extends Error {
@@ -112,7 +112,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
     await saveLocal(rateKey(uid), Date.now());
     await saveLocal(pendingKey, null);
     forgetIntent(uid,id);
-    if(usesFirestoreCandidate)notifyCandidateRefresh({actor:uid,uid,id,inventoryMayChange:false});
+    if(usesFirestoreBackend)notifyCandidateRefresh({actor:uid,uid,id,inventoryMayChange:false});
     return { id, uid, raqam, phone, recovered, payment:actualPayment };
   };
   if (validPending) {
@@ -144,7 +144,7 @@ async function placeOrderInternal(lines: CartLine[], summary: CartSummary, form:
   const request = selected.map(line => ({ id: line.id, qty: Math.min(line.qty, line.product!.qoldiq) }));
   const prices = new Map(selected.map(line => [line.id, line.product!.narxi]));
   try {
-    const [rawSettings, entries] = usesFirestoreCandidate?await (async()=>{
+    const [rawSettings, entries] = usesFirestoreBackend?await (async()=>{
       const q=await candidateRequest<{settings:unknown;products:{id:string;data:unknown}[]}>('/v1/quote',{ids:request.map(l=>l.id)},uid);
       if(!Array.isArray(q.products)||q.products.length!==request.length||q.products.some((p,i)=>p.id!==request[i].id))throw new Error('Invalid quote');
       return [q.settings,q.products.map(p=>[p.id,readQuoteProduct(p.data)] as const)] as const;
@@ -255,7 +255,7 @@ export function useMyOrders() {
   const [state, setState] = useState<{ uid: string | null; orders: Order[]; loading: boolean; error: boolean }>({ uid: null, orders: [], loading: true, error: false });
   useEffect(() => {
     if (!uid) return;
-    if(usesFirestoreCandidate)return pollCandidate(uid,()=>candidateCustomerOrders(uid),list=>setState({uid,orders:list,loading:false,error:false}),()=>setState({uid,orders:[],loading:false,error:true}),CANDIDATE_LIST_REFRESH_MS,event=>{if(event.uid!==uid)return false;const order=event.order;if(order)setState(s=>s.uid===uid?{...s,orders:s.orders.map(o=>o.id===order.id?order:o)}:s);return true;});
+    if(usesFirestoreBackend)return pollCandidate(uid,()=>candidateCustomerOrders(uid),list=>setState({uid,orders:list,loading:false,error:false}),()=>setState({uid,orders:[],loading:false,error:true}),CANDIDATE_LIST_REFRESH_MS,event=>{if(event.uid!==uid)return false;const order=event.order;if(order)setState(s=>s.uid===uid?{...s,orders:s.orders.map(o=>o.id===order.id?order:o)}:s);return true;});
     return onValue(query(ref(db, `orders/${uid}`), orderByChild('createdAt'), limitToLast(100)), (snap) => {
       const list: Order[] = [];
       snap.forEach((child) => {
@@ -275,11 +275,11 @@ export function useOrder(uid: string | undefined | null, id: string | undefined)
   const actor=useUid();
   const key = `${actor}/${uid}/${id}`;
   useFocusEffect(useCallback(()=>{
-    if(!usesFirestoreCandidate||!uid||!id||!actor)return;
+    if(!usesFirestoreBackend||!uid||!id||!actor)return;
     return pollCandidate(actor,async()=>readOrder(uid,id,await candidateOrder(uid,id,actor)),order=>setState({key,order,loading:false}),()=>setState({key,order:null,loading:false}),CANDIDATE_DETAIL_REFRESH_MS,event=>{if(event.uid!==uid||event.id!==id)return false;const order=event.order;if(order)setState(s=>s.key===key&&s.order&&s.order.updatedAt>order.updatedAt?s:{key,order,loading:false});return true;});
   },[uid,id,actor,key]));
   useEffect(() => {
-    if (!uid || !id || usesFirestoreCandidate) return;
+    if (!uid || !id || usesFirestoreBackend) return;
     return onValue(ref(db, `orders/${uid}/${id}`), (snap) => {
       setState({ key, order: readOrder(uid, id, snap.val()), loading: false });
     }, () => setState({ key, order: null, loading: false }));
@@ -288,7 +288,7 @@ export function useOrder(uid: string | undefined | null, id: string | undefined)
 }
 
 export async function cancelMyOrder(o: Order) {
-  if (usesFirestoreCandidate) return candidateTransition(o,'bekor',o.uid);
+  if (usesFirestoreBackend) return candidateTransition(o,'bekor',o.uid);
   if (usesOrderBackend) return orderBackend('/v1/transition', { uid: o.uid, id: o.id, expected: o.holat, next: 'bekor' }, o.uid);
   const base = `orders/${o.uid}/${o.id}`;
   await writeServerJson({
@@ -310,7 +310,7 @@ export const CandidateAdminFeedProvider=CandidateAdminFeedContext.Provider;
 export function useCandidateAdminFeed(actor:string,limit:number){
  const [state,setState]=useState<AdminFeed>(emptyAdminFeed);
  useEffect(()=>{
-  if(!usesFirestoreCandidate)return;
+  if(!usesFirestoreBackend)return;
   return pollCandidate(actor,()=>candidateAdminOrders(actor,limit),
    orders=>setState({actor,orders,limit,loading:false,error:false}),
    ()=>setState({actor,orders:[],limit,loading:false,error:true}),
@@ -328,7 +328,7 @@ export function useAdminOrders(limit = 300) {
   const feed=useContext(CandidateAdminFeedContext);
   const candidate=useMemo(()=>selectAdminFeed(feed,actor,limit),[feed,actor,limit]);
   useEffect(() => {
-    if(usesFirestoreCandidate)return;
+    if(usesFirestoreBackend)return;
     return onValue(query(ref(db, 'orderIndex'), orderByChild('createdAt'), limitToLast(limit)), (snap) => {
     const list: OrderIndex[] = [];
     snap.forEach((child) => {
@@ -339,13 +339,13 @@ export function useAdminOrders(limit = 300) {
     setState({ orders: list, loading: false, error: false });
   }, () => setState({ orders: [], loading: false, error: true }));
   },[limit,actor]);
-  return usesFirestoreCandidate?candidate:state;
+  return usesFirestoreBackend?candidate:state;
 }
 
 export async function adminSetStatus(o: Order, next: OrderStatus) {
   const adminUid = auth.currentUser?.uid;
   if (!adminUid) throw new Error('Not authenticated');
-  if (usesFirestoreCandidate) return candidateTransition(o,next,adminUid);
+  if (usesFirestoreBackend) return candidateTransition(o,next,adminUid);
   if (usesOrderBackend) return orderBackend('/v1/transition', { uid: o.uid, id: o.id, expected: o.holat, next }, adminUid);
   const latest = readOrder(o.uid, o.id, await readServerJson(`orders/${o.uid}/${o.id}`, adminUid));
   if (!latest || latest.holat !== o.holat || latest.zaxira !== o.zaxira) throw Object.assign(new Error('Order changed'), { code: 'permission-denied' });
@@ -400,7 +400,7 @@ async function candidateTransition(o:Order,next:OrderStatus,actor:string){
 }
 
 export async function adminSaveNote(o: Order, note: string) {
-  if(usesFirestoreCandidate){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');return candidateAck('/v1/admin/note',{uid:o.uid,id:o.id,note:note.trim().slice(0,500)},uid);}
+  if(usesFirestoreBackend){const uid=auth.currentUser?.uid;if(!uid)throw new Error('Not authenticated');return candidateAck('/v1/admin/note',{uid:o.uid,id:o.id,note:note.trim().slice(0,500)},uid);}
   await withTimeout(update(ref(db, `orders/${o.uid}/${o.id}`), { adminIzoh: note.trim().slice(0, 500) }), 10000);
 }
 
