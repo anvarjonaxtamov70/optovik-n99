@@ -19,7 +19,7 @@ import type { DeliveryKind } from '../domain/cart';
 import { distanceKm, formatKm, isValidLatLng } from '../domain/geo';
 import { fullAddress, PAYMENTS_SOON, SHOW_SOON_PAYMENTS, validateCheckout, type CheckoutForm, type PaymentMethod } from '../domain/order';
 import { useT, type TKey } from '../i18n';
-import { paymeTestBuild } from '../lib/orderBackend';
+import { paymeClientBuild, productionPaymeBuild } from '../lib/orderBackend';
 import { haptic } from '../lib/haptics';
 import { openMap } from '../lib/links';
 import { saveProfile, useAccount, useProfile, useUid } from '../state/account';
@@ -56,7 +56,7 @@ export default function CheckoutScreen() {
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [payment,setPayment]=useState<PaymentMethod>('naqd');
-  const paymentEnabled=paymeTestBuild && !!uid && owner===uid;
+  const paymentEnabled=paymeClientBuild && !!uid && owner===uid;
   const [error, setError] = useState<string | null>(null);
   const done = useRef(false);
   const barSpace = useFloatingBarSpace(20);
@@ -158,9 +158,9 @@ export default function CheckoutScreen() {
             </View>
             <Radio checked={payment==='naqd'} />
           </PressableScale>
-          {paymentEnabled ? <PressableScale style={[styles.pay,payment==='payme'?styles.payOn:styles.payOff]} disabled={busy} onPress={()=>setPayment('payme')} accessibilityRole="radio" accessibilityState={{checked:payment==='payme'}} accessibilityLabel={t('payme.testTitle')}>
+          {paymentEnabled ? <PressableScale style={[styles.pay,payment==='payme'?styles.payOn:styles.payOff]} disabled={busy} onPress={()=>setPayment('payme')} accessibilityRole="radio" accessibilityState={{checked:payment==='payme'}} accessibilityLabel={t(productionPaymeBuild?'payme.title':'payme.testTitle')}>
             <View style={styles.payIcon}><Txt style={[styles.brand,{color:PAY_BRANDS.payme.color}]}>P</Txt></View>
-            <View style={styles.flex}><Txt variant="bodyStrong">{t('payme.testTitle')}</Txt><Txt variant="small">{t('payme.testHint')}</Txt></View>
+            <View style={styles.flex}><Txt variant="bodyStrong">{t(productionPaymeBuild?'payme.title':'payme.testTitle')}</Txt><Txt variant="small">{t(productionPaymeBuild?'payme.liveHint':'payme.testHint')}</Txt></View>
             <Radio checked={payment==='payme'}/>
           </PressableScale>:null}
           {/* Onlayn to'lov MCHJ ulangach yoqiladi; hozircha ko'rinadi, lekin tanlab bo'lmaydi. */}
@@ -172,7 +172,7 @@ export default function CheckoutScreen() {
               <Pill text={t('checkout.soon')} tone="muted" />
             </View>
           )) : null}
-          {SHOW_SOON_PAYMENTS ? <Txt variant="tiny" style={styles.payNote}>{t('checkout.paySoonNote')}</Txt> : null}
+          {SHOW_SOON_PAYMENTS ? <Txt variant="tiny" style={styles.payNote}>{t(paymentEnabled?'checkout.clickSoonNote':'checkout.paySoonNote')}</Txt> : null}
         </Step>
 
         <Step n={4} title={t('checkout.comment')}>

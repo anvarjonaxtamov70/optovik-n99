@@ -5,3 +5,10 @@ export function productionBackendEnabled(backend:string|undefined,environment:st
  if(environment!=='production'||project!=='optovikn99'||emulator||approval!=='enabled'||origin!==PRODUCTION_BUSINESS_ORIGIN)throw Error('Production backend configuration refused');
  return true;
 }
+
+/** Public merchant ID is not a secret. No real payment option without an explicit native production build. */
+export function productionPaymeMerchantId(production:boolean,platform:string,flag:string|undefined,merchant:string|undefined):string|null{
+ if(!production||(platform!=='ios'&&platform!=='android')||flag!=='enabled')return null;
+ if(typeof merchant!=='string'||!/^[a-fA-F0-9]{24}$/.test(merchant))throw Error('Production payment configuration refused');
+ return merchant;
+}

@@ -11,3 +11,5 @@ Media upload and Studio attachment remain off by default. The separately gated s
 Release gates: fresh frozen source/backup, verified target and readback, IAM/rules/indexes, Auth/media recovery, owner-approved freeze of all RTDB writers (including privileged identities), active marker and separate production flag approvals, owned gateway host and CORS verified, production client build tested on real phone/browser. No activation by this PR. Provider-specific callback identity, fiscal approval and actual payment rehearsal remain open. Cash release and payment release are distinct.
 
 Generic product mutation cannot set or remove fiscal metadata in production, including direct calls to the private API. A separate reviewed production fiscal workflow is still required; ordinary cash catalog edits remain supported. Existing fiscal classifications need review if product identity changes.
+
+A separate production Payme customer-client gate is documented in PRODUCTION_PAYME_CLIENT.md. Cash mode remains the default; only separately approved release configuration enables online payment. No default deployment flag changed.

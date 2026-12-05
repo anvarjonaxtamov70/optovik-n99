@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 import { app, auth, withTimeout, productionBackend } from './firebase';
 
-import {PRODUCTION_BUSINESS_ORIGIN} from '../domain/productionBackend';
+import {PRODUCTION_BUSINESS_ORIGIN,productionPaymeMerchantId} from '../domain/productionBackend';
 import {candidateBackendEnabled} from '../domain/candidateBackend';
 import {isBannerRoute,safeBannerError} from '../domain/bannerUi';
 import {safeCandidateError} from '../domain/candidateError';
@@ -12,8 +12,11 @@ export const usesFirestoreBackend=usesFirestoreCandidate||productionBackend;
 export const productionMediaBuild=productionBackend&&process.env.EXPO_PUBLIC_N99_PRODUCTION_MEDIA==='enabled';
 const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreBackend;
 export const usesOrderBackend = enabled;
-// Explicit test-build gate; no Payme option in the RTDB or production app.
+// Separate native test and production build gates. Server approval is still mandatory.
 export const paymeTestBuild = usesFirestoreCandidate && (Platform.OS==='ios'||Platform.OS==='android') && process.env.EXPO_PUBLIC_N99_PAYME_TEST==='enabled';
+export const productionPaymeMerchant=productionPaymeMerchantId(productionBackend,Platform.OS,process.env.EXPO_PUBLIC_N99_PRODUCTION_PAYME,process.env.EXPO_PUBLIC_N99_PRODUCTION_PAYME_MERCHANT_ID);
+export const productionPaymeBuild=productionPaymeMerchant!==null;
+export const paymeClientBuild=paymeTestBuild||productionPaymeBuild;
 const endpoint = productionBackend?PRODUCTION_BUSINESS_ORIGIN:usesFirestoreCandidate?'https://optovik-n99-firestore-candidate.anvarjonaxtamov.workers.dev':'https://optovik-n99-staging.anvarjonaxtamov.workers.dev';
 if (enabled && !productionBackend && (process.env.EXPO_PUBLIC_N99_ENV !== 'staging' || app.options.projectId !== 'optovik-n99-staging')) {
   throw new Error('Worker backend is staging only');
@@ -31,11 +34,14 @@ export type CandidateRoute='/v1/admin/media/upload'|'/v1/payme/checkout'|'/v1/pa
 export async function candidateRequest<T>(path:CandidateRoute,body:unknown,uid:string):Promise<T>{
  if(path==='/v1/admin/media/upload'&&!productionMediaBuild)throw new Error('Media disabled');
  if(!usesFirestoreBackend)throw new Error('Firestore backend disabled');
- if(productionBackend&&(path.startsWith('/v1/payme/')||path.startsWith('/v1/admin/fiscal/')))throw new Error('Cash-only release');
+ if(productionBackend&&(path.startsWith('/v1/admin/fiscal/')||(path.startsWith('/v1/payme/')&&!productionPaymeBuild)))throw new Error('Route disabled');
  return await requestBackend(path,body,uid) as T;
 }
 async function requestBackend(path: '/v1/orders' | '/v1/transition' | '/v1/abandon' | CandidateRoute, body: unknown, uid: string): Promise<unknown> {
-  if(productionBackend&&path==='/v1/orders'&&(body as {order?:{tolov?:unknown}})?.order?.tolov!=='naqd')throw new Error('Cash-only release');
+  if(productionBackend&&path==='/v1/orders'){
+    const payment=(body as {order?:{tolov?:unknown}})?.order?.tolov;
+    if(payment!=='naqd'&&!(payment==='payme'&&productionPaymeBuild))throw new Error('Payment disabled');
+  }
   const user = auth.currentUser;
   if (!enabled || !user || user.uid !== uid) throw Object.assign(new Error('Account changed'), { code: 'permission-denied' });
   const started=Date.now();

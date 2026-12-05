@@ -19,7 +19,7 @@ import { canCustomerCancel, orderNumber, recomputeTotals, type Order } from '../
 import { displayPhone } from '../domain/phone';
 import { useT, type TKey } from '../i18n';
 import { parsePaymeCheckout, parsePaymeStatus, type PaymeStatus } from '../domain/paymeClient';
-import { candidateRequest, paymeTestBuild } from '../lib/orderBackend';
+import { candidateRequest, paymeClientBuild, productionPaymeBuild, productionPaymeMerchant, usesFirestoreCandidate } from '../lib/orderBackend';
 import { notifyCandidateRefresh } from '../lib/candidateRefresh';
 import { confirmAsync } from '../lib/confirm';
 import { haptic } from '../lib/haptics';
@@ -180,13 +180,13 @@ function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
  const status=order.paymentStatus;
  const [verified,setVerified]=useState<PaymeStatus|null>(null);
  const fiscal=verified?.id===order.id&&verified.paymentStatus===status?verified.fiscal:undefined;
- const canCheck=!admin&&actor===order.uid;
+ const canCheck=!admin&&actor===order.uid&&(usesFirestoreCandidate||productionPaymeBuild);
  const open=async()=>{
-  if(busy||!canCheck||!paymeTestBuild||status!=='pending')return;
+  if(busy||!canCheck||!paymeClientBuild||status!=='pending')return;
   setBusy(true);
   try{
    const raw=await candidateRequest<unknown>('/v1/payme/checkout',{id:order.id},order.uid);
-   const url=parsePaymeCheckout(raw,order.id,order.jami);
+   const url=parsePaymeCheckout(raw,order.id,order.jami,productionPaymeMerchant);
    await Linking.openURL(url);
   }catch{showToast(t('payme.error'),{kind:'error'});}
   finally{setBusy(false);}
@@ -209,7 +209,7 @@ function PaymePaymentCard({order,admin}:{order:Order;admin:boolean}){
   <Txt variant="small">{t('payme.note')}</Txt>
   {fiscal?<Txt variant="small">{t('payme.receipt')}: {t(('payme.receipt.'+fiscal.perform) as TKey)}</Txt>:null}
   {fiscal?.cancel?<Txt variant="small">{t('payme.refundReceipt')}: {t(('payme.receipt.'+fiscal.cancel) as TKey)}</Txt>:null}
-  {canCheck&&paymeTestBuild&&status==='pending'?<Button title={t('payme.open')} disabled={busy} onPress={()=>void open()}/>:null}
+  {canCheck&&paymeClientBuild&&status==='pending'?<Button title={t(productionPaymeBuild?'payme.openLive':'payme.open')} disabled={busy} onPress={()=>void open()}/>:null}
   {canCheck?<Button title={t('payme.check')} variant="secondary" loading={busy} disabled={busy} onPress={()=>void check()}/>:null}
  </Card>;
 }
