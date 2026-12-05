@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {productionBackendEnabled,PRODUCTION_BUSINESS_ORIGIN} from '../src/domain/productionBackend.ts';
+import {createFirestoreApi} from '../backend/firestore-api.mjs';
 import {createBusinessGateway,BUSINESS_HOST,BUSINESS_ROUTES} from '../backend/production-business-gateway.mjs';
 const good=['firestore-production','production','optovikn99',undefined,'enabled',PRODUCTION_BUSINESS_ORIGIN];
 test('production client requires exact project, mode, explicit opt-in and owned planned origin',()=>{
@@ -27,6 +28,7 @@ test('disabled ingress, internal and Payme routes, noncash orders and wrong orig
  assert.equal((await f.run('/v1/orders',{order:{tolov:'payme'}})).status,400);
  assert.equal((await f.run('/v1/quote',{}, {headers:{Origin:'https://example.invalid'}})).status,403);
  assert.equal((await f.run('/v1/quote',{}, {headers:{'Content-Type':'application/json'}})).status,401);
+ assert.equal((await f.run('/v1/admin/product',{patch:{fiscal:null}})).status,403);
  assert.equal(f.calls.length,0);const off=fixture(false);assert.equal((await off.run()).status,404);assert.equal(off.calls.length,0);
 });
 test('bounded request, preflight and wrong upstream identity fail closed',async()=>{
@@ -39,4 +41,13 @@ test('gateway config is private, disabled and cannot expose payment or diagnosti
  const c=JSON.parse(readFileSync(new URL('../backend/wrangler.business-gateway.jsonc',import.meta.url),'utf8'));
  assert.equal(c.workers_dev,false);assert.equal(c.preview_urls,false);assert.equal(c.routes,undefined);assert.equal(c.vars.N99_BUSINESS_GATEWAY_FORWARD,'disabled');assert.deepEqual(c.services,[{binding:'PRODUCTION',service:'optovik-n99-production'}]);
  assert.equal(BUSINESS_ROUTES.length,19);assert.ok(BUSINESS_ROUTES.every(x=>!x.includes('payme')&&!x.includes('fiscal')));
+});
+
+test('private production API rejects direct fiscal edits before transaction writes',async()=>{
+ let calls=0;const api=createFirestoreApi({production:true,enabled:()=>true,authenticate:async()=> 'synthetic-admin',runner:async()=>async()=>{calls++;throw Error('unexpected write');}});
+ for(const fiscal of [null,{mxik:'00000000000000001',packageCode:'1',vatPercent:0}]){
+  const response=await api.fetch(new Request('https://internal.test/v1/admin/product',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'edit',cat:'synthetic',id:'synthetic',expectedRevision:1,patch:{fiscal}})}),{});
+  assert.equal(response.status,403);assert.deepEqual(await response.json(),{error:'fiscal-direct-edit-disabled'});
+ }
+ assert.equal(calls,0);
 });

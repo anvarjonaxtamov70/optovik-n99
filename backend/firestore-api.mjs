@@ -90,7 +90,7 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
         case '/v1/orders/get':value={order:await readFirestoreOrder(run,uid,b.id,b.uid)};break;
         case '/v1/admin/product':
           // No direct fiscal metadata overwrite/removal while reviewed templates are enabled.
-          if(fiscalAvailable(env)&&rec(b.patch)&&Object.hasOwn(b.patch,'fiscal'))fail('fiscal-direct-edit-disabled',403);
+          if((production===true||fiscalAvailable(env))&&rec(b.patch)&&Object.hasOwn(b.patch,'fiscal'))fail('fiscal-direct-edit-disabled',403);
           value=await mutateFirestoreProduct(run,uid,b,now);break;
         case '/v1/admin/note':value=await saveFirestoreOrderNote(run,uid,b);break;
         case '/v1/admin/delivery':value=await updateFirestoreDelivery(run,uid,b);break;

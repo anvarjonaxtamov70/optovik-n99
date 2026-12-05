@@ -30,6 +30,7 @@ export function createBusinessGateway(){return {async fetch(request,env){
  if(typeof env.PRODUCTION?.fetch!=='function')return reject(origin,503);
  let value;try{value=await body(request);}catch{return reject(origin,400);}
  if(!value||typeof value!=='object'||Array.isArray(value)||url.pathname==='/v1/orders'&&value.order?.tolov!=='naqd')return reject(origin,400);
+ if(url.pathname==='/v1/admin/product'&&value.patch&&Object.hasOwn(value.patch,'fiscal'))return reject(origin,403);
  try{
   const upstream=await env.PRODUCTION.fetch(new Request('https://internal.test'+url.pathname,{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify(value),redirect:'error'}));
   if(upstream.status>=300&&upstream.status<400||upstream.headers.get('X-N99-Backend')!=='firestore-production'){void upstream.body?.cancel().catch(()=>{});return reject(origin,503);}
