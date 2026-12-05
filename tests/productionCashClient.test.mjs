@@ -39,7 +39,7 @@ test('bounded request, preflight and wrong upstream identity fail closed',async(
 });
 test('gateway config is private, disabled and cannot expose payment or diagnostic routes',()=>{
  const c=JSON.parse(readFileSync(new URL('../backend/wrangler.business-gateway.jsonc',import.meta.url),'utf8'));
- assert.equal(c.workers_dev,false);assert.equal(c.preview_urls,false);assert.equal(c.routes,undefined);assert.equal(c.vars.N99_BUSINESS_GATEWAY_FORWARD,'disabled');assert.deepEqual(c.services,[{binding:'PRODUCTION',service:'optovik-n99-production'}]);
+ assert.equal(c.workers_dev,false);assert.equal(c.preview_urls,false);assert.equal(c.routes,undefined);assert.equal(c.vars.N99_BUSINESS_GATEWAY_FORWARD,'disabled');assert.equal(c.vars.N99_BUSINESS_PAYME_FORWARD,'disabled');assert.deepEqual(c.services,[{binding:'PRODUCTION',service:'optovik-n99-production'}]);
  assert.equal(BUSINESS_ROUTES.length,19);assert.ok(BUSINESS_ROUTES.every(x=>!x.includes('payme')&&!x.includes('fiscal')));
 });
 

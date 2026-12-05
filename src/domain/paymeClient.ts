@@ -16,13 +16,17 @@ export function parsePaymeStatus(raw:unknown,id:string,total:number):PaymeStatus
  }
  return {id,amount,currency:'UZS',paymentStatus:v.paymentStatus,...(fiscal?{fiscal}:{})};
 }
-export function parsePaymeCheckout(raw:unknown,id:string,total:number):string{
+export function parsePaymeCheckout(raw:unknown,id:string,total:number,productionMerchant:string|null=null):string{
  const s=parsePaymeStatus(raw,id,total);
  const url=(raw as {checkoutUrl?:unknown}).checkoutUrl;
- if(s.paymentStatus!=='pending'||typeof url!=='string'||url.length>1024||!/^https:\/\/test\.paycom\.uz\/[A-Za-z0-9+/]+={0,2}$/.test(url))throw new Error('Invalid payment link');
- const encoded=url.slice('https://test.paycom.uz/'.length);
+ const production=productionMerchant!==null;
+ if(production&&(typeof productionMerchant!=='string'||!/^[a-fA-F0-9]{24}$/.test(productionMerchant)))throw new Error('Invalid payment configuration');
+ const prefix=production?'https://checkout.paycom.uz/':'https://test.paycom.uz/';
+ if(s.paymentStatus!=='pending'||typeof url!=='string'||url.length>1024||!url.startsWith(prefix))throw new Error('Invalid payment link');
+ const encoded=url.slice(prefix.length);
+ if(!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw new Error('Invalid payment link');
  const value=atob(encoded);
  const match=/^m=([a-fA-F0-9]{24});ac\.order_id=([-_A-Za-z0-9]{20});a=([0-9]+);l=(uz|ru)$/.exec(value);
- if(!match||match[2]!==id||match[3]!==String(s.amount))throw new Error('Invalid payment link');
+ if(!match||match[2]!==id||match[3]!==String(s.amount)||(production&&match[1].toLowerCase()!==productionMerchant!.toLowerCase()))throw new Error('Invalid payment link');
  return url;
 }

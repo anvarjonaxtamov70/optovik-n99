@@ -9,7 +9,8 @@
   "preview_urls": false,
   "vars": {
     "N99_BUSINESS_GATEWAY_FORWARD": "disabled",
-    "N99_BUSINESS_MEDIA_FORWARD": "disabled"
+    "N99_BUSINESS_MEDIA_FORWARD": "disabled",
+    "N99_BUSINESS_PAYME_FORWARD": "disabled"
   },
   "services": [
     {

@@ -1,4 +1,4 @@
-// Planned cash-only public ingress. Disabled by default; no deployment in this PR.
+// Planned public business ingress, cash by default; online payments independently gated. Disabled by default; no deployment in this PR.
 import {MEDIA_PATH,MEDIA_JSON_LIMIT} from './production-media.mjs';
 export const BUSINESS_HOST='optovik-n99-business-gateway.anvarjonaxtamov.workers.dev';
 export const BUSINESS_ROUTES=Object.freeze(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
@@ -18,7 +18,9 @@ async function body(request,limit=32768,timeoutMs=5000){
 export function createBusinessGateway(){return {async fetch(request,env){
  const url=new URL(request.url),origin=request.headers.get('Origin');
  const media=url.pathname===MEDIA_PATH,limit=media?MEDIA_JSON_LIMIT:32768;
- if(url.protocol!=='https:'||url.host!==BUSINESS_HOST||url.search||!(routes.has(url.pathname)||media&&env?.N99_BUSINESS_MEDIA_FORWARD==='enabled')||!['POST','OPTIONS'].includes(request.method)||env?.N99_BUSINESS_GATEWAY_FORWARD!=='enabled')return reject(origin);
+ const payment=env?.N99_BUSINESS_PAYME_FORWARD;
+ const paymeRoute=(url.pathname==='/v1/payme/checkout'&&payment==='enabled')||(url.pathname==='/v1/payme/status'&&['enabled','draining'].includes(payment));
+ if(url.protocol!=='https:'||url.host!==BUSINESS_HOST||url.search||!(routes.has(url.pathname)||paymeRoute||media&&env?.N99_BUSINESS_MEDIA_FORWARD==='enabled')||!['POST','OPTIONS'].includes(request.method)||env?.N99_BUSINESS_GATEWAY_FORWARD!=='enabled')return reject(origin);
  if(origin!==null&&!origins.has(origin))return reject(origin,403);
  if(request.method==='OPTIONS'){
   if(!origins.has(origin)||request.headers.get('Access-Control-Request-Method')!=='POST')return reject(origin,403);
@@ -31,7 +33,8 @@ export function createBusinessGateway(){return {async fetch(request,env){
  if(length!==null&&(!/^\d{1,8}$/.test(length)||Number(length)>limit))return reject(origin,413);
  if(typeof env.PRODUCTION?.fetch!=='function')return reject(origin,503);
  let value;try{value=await body(request,limit,media?20000:5000);}catch{return reject(origin,400);}
- if(!value||typeof value!=='object'||Array.isArray(value)||url.pathname==='/v1/orders'&&value.order?.tolov!=='naqd')return reject(origin,400);
+ if(!value||typeof value!=='object'||Array.isArray(value))return reject(origin,400);
+ if(url.pathname==='/v1/orders'&&value.order?.tolov!=='naqd'&&!(value.order?.tolov==='payme'&&payment==='enabled'))return reject(origin,400);
  if(url.pathname==='/v1/admin/product'&&value.patch&&Object.hasOwn(value.patch,'fiscal'))return reject(origin,403);
  try{
   const upstream=await env.PRODUCTION.fetch(new Request('https://internal.test'+url.pathname,{method:'POST',headers:{Authorization:auth,'Content-Type':'application/json'},body:JSON.stringify(value),redirect:'error'}));

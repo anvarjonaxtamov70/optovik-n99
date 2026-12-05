@@ -16,7 +16,7 @@ import { useStore } from '../lib/store';
 import { parsePendingOrder, recoverConfirmedPending, checkoutIntent, canRetryPending } from '../domain/pendingOrder';
 import { checkoutQuote, assertQuoteMatches, readQuoteProduct } from '../domain/checkoutQuote';
 import { readSettings } from '../domain/content';
-import { candidateRequest, usesFirestoreBackend, paymeTestBuild, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
+import { candidateRequest, usesFirestoreBackend, paymeClientBuild, orderBackend, usesOrderBackend, abandonOrderBackend } from '../lib/orderBackend';
 
 import { CANDIDATE_LIST_REFRESH_MS,CANDIDATE_DETAIL_REFRESH_MS } from '../domain/candidateBackend';
 import { candidateOrder, candidateCustomerOrders, candidateAdminOrders, candidateAck } from '../lib/candidateData';
@@ -82,7 +82,7 @@ export async function closePendingAttempt():Promise<'idle'|'exists'|'abandoned'>
 }
 
 export async function placeOrder(lines: CartLine[], summary: CartSummary, form: CheckoutForm, lang: 'uz' | 'ru', payment: PaymentMethod='naqd') {
-  if(payment==='payme'&&!paymeTestBuild)throw new PlaceOrderError('rules');
+  if(payment==='payme'&&!paymeClientBuild)throw new PlaceOrderError('rules');
   if (placingOrder) throw new PlaceOrderError('rate');
   placingOrder = true;
   try {

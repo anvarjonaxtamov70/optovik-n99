@@ -95,3 +95,25 @@ jobs:
           npx expo export --platform web --output-dir dist/production-web
           npx expo export --platform android --output-dir dist/production-android
           npx expo export --platform ios --output-dir dist/production-ios
+
+  production-payme-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      EXPO_PUBLIC_N99_ENV: production
+      EXPO_PUBLIC_N99_BACKEND: firestore-production
+      EXPO_PUBLIC_N99_PRODUCTION_CLIENT: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN: https://optovik-n99-business-gateway.anvarjonaxtamov.workers.dev
+      EXPO_PUBLIC_N99_PRODUCTION_PAYME: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_PAYME_MERCHANT_ID: '000000000000000000000001'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Bundle separately gated payment mode with synthetic merchant (never publish)
+        run: |
+          npx expo export --platform android --output-dir dist/production-payme-android
+          npx expo export --platform ios --output-dir dist/production-payme-ios
