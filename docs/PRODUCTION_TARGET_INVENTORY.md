@@ -1,0 +1,9 @@
+# Independent inactive production target verification
+
+After an owner-authorized create-only migration and the existing import verify step, perform a separate read-only complete inventory against the exact same encrypted frozen RTDB source and approved raw source SHA256:
+
+`node scripts/verify-production-inventory.mjs <backup.key> <snapshot.n99backup> <approved-source-sha256>`
+
+Use an authorized short-lived read-only OAuth credential in N99_IMPORT_ACCESS_TOKEN; never paste credentials, backup contents or raw responses in chat. Do not run against staging or use emulator overrides. All reads are pinned to one timestamp one second before start (retry the **read-only** verification if it is earlier than the completed commit). Every expected collection, document, field and missing structural ancestor is checked; pagination is followed and unknown root collections, siblings, nested collections and materialized ancestors fail closed. No allowlisting of extra unrelated data. The report contains counts, time and approved source hash only. Requests and responses are bounded. This is designed for the existing small atomic migration, not arbitrary large databases. Never automatically delete unexpected data. Incomplete, denied or timed-out enumeration is a failed review. Exact inventory is evidence only at its read timestamp, not a lock or a substitute for exclusive writer shutdown, independent IAM/rules/index review or owner cutover approval. The expected marker remains imported-not-active. The tool does not create or activate a marker.
+
+API references: https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/listCollectionIds and https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/list . Missing structural ancestors are included with showMissing=true. No live verification is executed by CI; tests are synthetic.
