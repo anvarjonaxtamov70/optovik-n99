@@ -4,7 +4,7 @@ import { AppState } from 'react-native';
 import type {Banner} from '../domain/content';
 import {BANNER_REFRESH_MS} from '../domain/bannerUi';
 import {candidatePublicBanners} from '../lib/candidateData';
-import {usesFirestoreCandidate} from '../lib/orderBackend';
+import {usesFirestoreBackend} from '../lib/orderBackend';
 import {auth} from '../lib/firebase';
 import {useUid} from './account';
 import {useBanners} from './catalog';
@@ -16,7 +16,7 @@ export function useHomeBanners(){
  const [attempt,setAttempt]=useState(0);
  const [state,setState]=useState<{uid:string;items:Banner[]|null}|null>(null);
  useFocusEffect(useCallback(()=>{
-  if(!usesFirestoreCandidate||!uid)return;
+  if(!usesFirestoreBackend||!uid)return;
   let disposed=false,running=false,generation=0,queued=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
   const clear=()=>{if(timer!==undefined)clearTimeout(timer);};
@@ -35,5 +35,5 @@ export function useHomeBanners(){
   void refresh();
   return()=>{disposed=true;clear();sub.remove();};
  },[uid,attempt]));
- return {banners:usesFirestoreCandidate&&state&&state.uid===uid?state.items:fallback,refresh:useCallback(()=>setAttempt(n=>n+1),[])};
+ return {banners:usesFirestoreBackend&&state&&state.uid===uid?state.items:fallback,refresh:useCallback(()=>setAttempt(n=>n+1),[])};
 }

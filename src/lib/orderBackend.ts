@@ -1,18 +1,20 @@
 import { Platform } from 'react-native';
-import { app, auth, withTimeout } from './firebase';
+import { app, auth, withTimeout, productionBackend } from './firebase';
 
+import {PRODUCTION_BUSINESS_ORIGIN} from '../domain/productionBackend';
 import {candidateBackendEnabled} from '../domain/candidateBackend';
 import {isBannerRoute,safeBannerError} from '../domain/bannerUi';
 import {safeCandidateError} from '../domain/candidateError';
 
 export const usesFirestoreCandidate=candidateBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,process.env.EXPO_PUBLIC_N99_ENV,app.options.projectId,process.env.EXPO_PUBLIC_FIREBASE_EMULATOR_HOST);
 export const fiscalTestBuild=usesFirestoreCandidate&&process.env.EXPO_PUBLIC_N99_FISCAL_TEMPLATES==='enabled';
-const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreCandidate;
+export const usesFirestoreBackend=usesFirestoreCandidate||productionBackend;
+const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreBackend;
 export const usesOrderBackend = enabled;
 // Explicit test-build gate; no Payme option in the RTDB or production app.
 export const paymeTestBuild = usesFirestoreCandidate && (Platform.OS==='ios'||Platform.OS==='android') && process.env.EXPO_PUBLIC_N99_PAYME_TEST==='enabled';
-const endpoint = usesFirestoreCandidate?'https://optovik-n99-firestore-candidate.anvarjonaxtamov.workers.dev':'https://optovik-n99-staging.anvarjonaxtamov.workers.dev';
-if (enabled && (process.env.EXPO_PUBLIC_N99_ENV !== 'staging' || app.options.projectId !== 'optovik-n99-staging')) {
+const endpoint = productionBackend?PRODUCTION_BUSINESS_ORIGIN:usesFirestoreCandidate?'https://optovik-n99-firestore-candidate.anvarjonaxtamov.workers.dev':'https://optovik-n99-staging.anvarjonaxtamov.workers.dev';
+if (enabled && !productionBackend && (process.env.EXPO_PUBLIC_N99_ENV !== 'staging' || app.options.projectId !== 'optovik-n99-staging')) {
   throw new Error('Worker backend is staging only');
 }
 export async function orderBackend(path: '/v1/orders' | '/v1/transition', body: unknown, uid: string): Promise<void> {
@@ -26,10 +28,12 @@ export async function abandonOrderBackend(body: {id:string;raqam:number},uid:str
 
 export type CandidateRoute='/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner'|'/v1/admin/fiscal/role'|'/v1/admin/fiscal/list'|'/v1/admin/fiscal/get'|'/v1/admin/fiscal/history'|'/v1/admin/fiscal/mutate'|'/v1/admin/fiscal/preview'|'/v1/admin/fiscal/apply'|'/v1/admin/fiscal/manager'|'/v1/admin/fiscal/role-target'|'/v1/admin/fiscal/role-change';
 export async function candidateRequest<T>(path:CandidateRoute,body:unknown,uid:string):Promise<T>{
- if(!usesFirestoreCandidate)throw new Error('Candidate disabled');
+ if(!usesFirestoreBackend)throw new Error('Firestore backend disabled');
+ if(productionBackend&&(path.startsWith('/v1/payme/')||path.startsWith('/v1/admin/fiscal/')))throw new Error('Cash-only release');
  return await requestBackend(path,body,uid) as T;
 }
 async function requestBackend(path: '/v1/orders' | '/v1/transition' | '/v1/abandon' | CandidateRoute, body: unknown, uid: string): Promise<unknown> {
+  if(productionBackend&&path==='/v1/orders'&&(body as {order?:{tolov?:unknown}})?.order?.tolov!=='naqd')throw new Error('Cash-only release');
   const user = auth.currentUser;
   if (!enabled || !user || user.uid !== uid) throw Object.assign(new Error('Account changed'), { code: 'permission-denied' });
   const started=Date.now();
@@ -39,17 +43,17 @@ async function requestBackend(path: '/v1/orders' | '/v1/transition' | '/v1/aband
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 30000);
   try {
-    const response = await fetch(endpoint + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal });
+    const response = await fetch(endpoint + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal, redirect:'error' });
     if(__DEV__&&usesFirestoreCandidate&&path==='/v1/transition')console.info('[N99 performance]',{tokenMs,httpMs:Date.now()-started-tokenMs,status:response.status,server:response.headers.get('Server-Timing')});
-    if(usesFirestoreCandidate&&response.headers.get('X-N99-Backend')!=='firestore-candidate')throw new Error('Wrong backend');
-    if(usesFirestoreCandidate&&isBannerRoute(path)){
+    if(usesFirestoreBackend&&response.headers.get('X-N99-Backend')!==(productionBackend?'firestore-production':'firestore-candidate'))throw new Error('Wrong backend');
+    if(usesFirestoreBackend&&isBannerRoute(path)){
       const detail=!response.ok?await response.json().catch(()=>null):null;
       const bannerError=safeBannerError(detail?.error);
       if(__DEV__)console.info('[N99 banners]',{route:path,status:response.status,ms:Date.now()-started,error:bannerError,server:response.headers.get('Server-Timing')});
       if(!response.ok)throw Object.assign(new Error('Banner request failed'),{code:response.status===429?'too-many-requests':response.status<500?'permission-denied':'network',bannerError});
     }
     if (!response.ok) {
-      const detail=usesFirestoreCandidate?await response.json().catch(()=>null):null;
+      const detail=usesFirestoreBackend?await response.json().catch(()=>null):null;
       throw Object.assign(new Error('Order service rejected request'), { code: response.status === 429 ? 'too-many-requests' : response.status < 500 ? 'permission-denied' : 'network',candidateError:safeCandidateError(detail?.error) });
     }
     const result: unknown = await response.json();

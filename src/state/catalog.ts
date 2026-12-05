@@ -1,6 +1,6 @@
 import { onAuthStateChanged } from 'firebase/auth';
 import { AppState } from 'react-native';
-import { usesFirestoreCandidate } from '../lib/orderBackend';
+import { usesFirestoreBackend } from '../lib/orderBackend';
 import { CANDIDATE_CATALOG_REFRESH_MS } from '../domain/candidateBackend';
 import { candidateCatalogSnapshot } from '../lib/candidateData';
 import { subscribeCandidateRefresh } from '../lib/candidateRefresh';
@@ -63,7 +63,7 @@ export async function startCatalog() {
 
 function subscribe() {
   unsubs.forEach((u) => u());
-  if(usesFirestoreCandidate){subscribeCandidate();return;}
+  if(usesFirestoreBackend){subscribeCandidate();return;}
   const slow = setTimeout(() => {
     if (!catalogStore.get().live) catalogStore.set((s) => ({ ...s, status: s.products.length ? 'offline' : 'error' }));
   }, 12000);
