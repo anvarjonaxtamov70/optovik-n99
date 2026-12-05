@@ -16,7 +16,7 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { Txt } from '../../components/ui/Txt';
 import { MAX_IMAGES, type Product } from '../../domain/products';
 import { appendStudioImage } from '../../domain/productStudioDraft';
-import { usesFirestoreBackend } from '../../lib/orderBackend';
+import { usesFirestoreBackend, productionMediaBuild } from '../../lib/orderBackend';
 import { CAR_MODELS, CATEGORIES, categoryLabel } from '../../domain/taxonomy';
 import { useT, type TKey } from '../../i18n';
 import { confirmAsync } from '../../lib/confirm';
@@ -80,7 +80,7 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
   const set = (patch: Partial<ProductForm>) => setForm((f) => ({ ...f, ...patch }));
   const setImages = useCallback((update: (list: string[]) => string[]) => setForm((f) => { const next=update(f.rasmlar); return next.length>Math.max(f.rasmlar.length,imageLimit)?f:{...f,rasmlar:next}; }), [imageLimit]);
   const attachStudioImage=async(blob:Blob)=>{
-    if(studioUpload.current||busy||uploading||form.rasmlar.length>=imageLimit||!media.key)throw Error('studio-attach-unavailable');
+    if(studioUpload.current||busy||uploading||form.rasmlar.length>=imageLimit||(!media.key&&!productionMediaBuild))throw Error('studio-attach-unavailable');
     const uid=auth.currentUser?.uid;if(!uid)throw Error('unauthenticated');
     studioUpload.current=true;setStudioUploading(true);
     try{
@@ -240,7 +240,7 @@ function Editor({ existing, initial, copied }: { existing?: Product; initial: Pr
         ) : undefined} />
       <KeyboardAvoidingView style={styles.root} behavior="padding">
         <ScrollView ref={scroll} contentContainerStyle={[styles.body, wide && styles.bodyWide, { paddingBottom: insets.bottom + (stacked ? 170 : 110) }]} keyboardShouldPersistTaps="handled">
-          {IS_WEB && <ProductStudio key={studioVersion} nomi={form.nomi} model={form.model} images={form.rasmlar} imageLimit={imageLimit} blocked={busy||uploading||studioUploading||!media.key} onAttach={attachStudioImage} />}
+          {IS_WEB && <ProductStudio key={studioVersion} nomi={form.nomi} model={form.model} images={form.rasmlar} imageLimit={imageLimit} blocked={busy||uploading||studioUploading||(!media.key&&!productionMediaBuild)} onAttach={attachStudioImage} />}
           {wide ? (
             <View style={styles.columns}>
               <Column>{images}{main}</Column>

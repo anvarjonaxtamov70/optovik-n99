@@ -9,6 +9,7 @@ import {safeCandidateError} from '../domain/candidateError';
 export const usesFirestoreCandidate=candidateBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,process.env.EXPO_PUBLIC_N99_ENV,app.options.projectId,process.env.EXPO_PUBLIC_FIREBASE_EMULATOR_HOST);
 export const fiscalTestBuild=usesFirestoreCandidate&&process.env.EXPO_PUBLIC_N99_FISCAL_TEMPLATES==='enabled';
 export const usesFirestoreBackend=usesFirestoreCandidate||productionBackend;
+export const productionMediaBuild=productionBackend&&process.env.EXPO_PUBLIC_N99_PRODUCTION_MEDIA==='enabled';
 const enabled = process.env.EXPO_PUBLIC_N99_BACKEND === 'worker'||usesFirestoreBackend;
 export const usesOrderBackend = enabled;
 // Explicit test-build gate; no Payme option in the RTDB or production app.
@@ -26,8 +27,9 @@ export async function abandonOrderBackend(body: {id:string;raqam:number},uid:str
   return (result as {outcome:'exists'|'abandoned'}).outcome;
 }
 
-export type CandidateRoute='/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner'|'/v1/admin/fiscal/role'|'/v1/admin/fiscal/list'|'/v1/admin/fiscal/get'|'/v1/admin/fiscal/history'|'/v1/admin/fiscal/mutate'|'/v1/admin/fiscal/preview'|'/v1/admin/fiscal/apply'|'/v1/admin/fiscal/manager'|'/v1/admin/fiscal/role-target'|'/v1/admin/fiscal/role-change';
+export type CandidateRoute='/v1/admin/media/upload'|'/v1/payme/checkout'|'/v1/payme/status'|'/v1/transition'|'/v1/catalog/list'|'/v1/orders/list'|'/v1/admin/orders/list'|'/v1/orders/get'|'/v1/admin/product'|'/v1/admin/note'|'/v1/admin/shop'|'/v1/shop/get'|'/v1/account/role'|'/v1/profile/get'|'/v1/profile/save'|'/v1/quote'|'/v1/banners/list'|'/v1/admin/banners/list'|'/v1/admin/banner'|'/v1/admin/fiscal/role'|'/v1/admin/fiscal/list'|'/v1/admin/fiscal/get'|'/v1/admin/fiscal/history'|'/v1/admin/fiscal/mutate'|'/v1/admin/fiscal/preview'|'/v1/admin/fiscal/apply'|'/v1/admin/fiscal/manager'|'/v1/admin/fiscal/role-target'|'/v1/admin/fiscal/role-change';
 export async function candidateRequest<T>(path:CandidateRoute,body:unknown,uid:string):Promise<T>{
+ if(path==='/v1/admin/media/upload'&&!productionMediaBuild)throw new Error('Media disabled');
  if(!usesFirestoreBackend)throw new Error('Firestore backend disabled');
  if(productionBackend&&(path.startsWith('/v1/payme/')||path.startsWith('/v1/admin/fiscal/')))throw new Error('Cash-only release');
  return await requestBackend(path,body,uid) as T;
@@ -41,7 +43,7 @@ async function requestBackend(path: '/v1/orders' | '/v1/transition' | '/v1/aband
   const tokenMs=Date.now()-started;
   if (auth.currentUser?.uid !== uid) throw Object.assign(new Error('Account changed'), { code: 'permission-denied' });
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30000);
+  const timer = setTimeout(() => controller.abort(), path==='/v1/admin/media/upload'?70000:30000);
   try {
     const response = await fetch(endpoint + path, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: controller.signal, redirect:'error' });
     if(__DEV__&&usesFirestoreCandidate&&path==='/v1/transition')console.info('[N99 performance]',{tokenMs,httpMs:Date.now()-started-tokenMs,status:response.status,server:response.headers.get('Server-Timing')});

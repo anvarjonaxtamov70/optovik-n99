@@ -80,6 +80,7 @@ jobs:
       EXPO_PUBLIC_N99_ENV: production
       EXPO_PUBLIC_N99_BACKEND: firestore-production
       EXPO_PUBLIC_N99_PRODUCTION_CLIENT: enabled
+      EXPO_PUBLIC_N99_PRODUCTION_MEDIA: enabled
       EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN: https://optovik-n99-business-gateway.anvarjonaxtamov.workers.dev
     steps:
       - uses: actions/checkout@v4

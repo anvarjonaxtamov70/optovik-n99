@@ -78,3 +78,11 @@ test('ambiguous production commit is never replayed; explicit ABORTED rechecks m
  assert.equal(b.calls.filter(c=>c.op==='commit').length,2);
  assert.equal(b.calls.filter(c=>c.op==='batchGet').length,2);
 });
+
+test('media quota capability requires its own flag and can never write ordinary business or activation documents',async()=>{
+ const enabled={...env,N99_PRODUCTION_MEDIA:'enabled'};
+ for(const [e,options,path] of [[env,{mediaUpload:true},'n99MediaQuota/global'],[enabled,{},'n99MediaQuota/global'],[enabled,{mediaUpload:true},'n99Settings/dataset'],[enabled,{mediaUpload:true},'n99Customers/user']]){
+  const m=mock();await assert.rejects(runner(m,e)(tx=>tx.set(path,{attempts:[1]}),[],options));assert.ok(!m.calls.some(c=>c.op==='commit'));
+ }
+ const m=mock();await runner(m,enabled)(tx=>tx.set('n99MediaQuota/global',{attempts:[1]}),[],{mediaUpload:true});assert.equal(m.calls.filter(c=>c.op==='commit').length,1);
+});

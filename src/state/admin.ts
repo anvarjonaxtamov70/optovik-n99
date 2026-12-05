@@ -3,7 +3,7 @@ import { get, onValue, push, ref, remove, serverTimestamp, set, update } from 'f
 import { LEGACY_PUBLIC_MEDIA_FIELDS, readBanners, readMediaKey, type Banner, type ShopSettings } from '../domain/content';
 import type { Product } from '../domain/products';
 import { candidateAck } from '../lib/candidateData';
-import { candidateRequest, usesFirestoreBackend } from '../lib/orderBackend';
+import { candidateRequest, usesFirestoreBackend, productionMediaBuild } from '../lib/orderBackend';
 import { retryCatalog } from './catalog';
 import { auth, db, withTimeout } from '../lib/firebase';
 import { createStore, useStore } from '../lib/store';
@@ -205,6 +205,27 @@ export const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
  * `image` — brauzerda File/Blob, telefonda base64 matn (RN FormData Blob'ni ImgBB ga to'g'ri yubormaydi).
  */
 export async function uploadToImgbb(image: Blob | string, key: string): Promise<string> {
+  if(productionMediaBuild){
+    const uid=auth.currentUser?.uid;
+    if(!uid)throw new UploadError('network','Account required');
+    const max=2*1024*1024;
+    let data:string;
+    if(typeof image==='string'){
+      if(image.length>Math.ceil(max/3)*4)throw new UploadError('tooBig','Maximum 2 MB');
+      data=image;
+    }else{
+      if(image.size>max)throw new UploadError('tooBig','Maximum 2 MB');
+      const bytes=new Uint8Array(await image.arrayBuffer());let binary='';
+      for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+      data=btoa(binary);
+    }
+    try{
+      const result=await candidateRequest<{url:unknown}>('/v1/admin/media/upload',{image:data},uid);
+      if(typeof result.url!=='string'||!/^https:\/\/i\.ibb\.co\/[^\s]+$/.test(result.url))throw Error('Invalid upload result');
+      return result.url;
+    }catch{throw new UploadError('server','Secure image upload failed');}
+  }
+  if(usesFirestoreBackend)throw new UploadError('badKey','Server upload disabled');
   if (!key.trim()) throw new UploadError('badKey', 'Missing upload key');
   const bytes = typeof image === 'string'
     ? Math.floor(image.length * 3 / 4) - (image.endsWith('==') ? 2 : image.endsWith('=') ? 1 : 0)
