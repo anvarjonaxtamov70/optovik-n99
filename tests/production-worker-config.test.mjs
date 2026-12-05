@@ -11,5 +11,5 @@ test('production Worker enables fail-closed redirect support without opening pub
  assert.equal(c.routes,undefined);assert.equal(c.route,undefined);
  assert.equal(c.vars.FIREBASE_PROJECT_ID,'optovikn99');
  assert.equal(c.vars.N99_DATASET,'production');
- for(const k of ['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY'])assert.equal(c.vars[k],'disabled',k);
+ for(const k of ['N99_FIRESTORE_CANDIDATE','N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_SMS_ENABLED','N99_STUDIO_ENABLED','N99_PRODUCTION_PAYME','N99_PAYME_FISCAL','N99_PAYME_RECEIPTS','N99_PRODUCTION_PAYME_EXPIRY','N99_PRODUCTION_MEDIA'])assert.equal(c.vars[k],'disabled',k);
 });

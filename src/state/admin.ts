@@ -225,6 +225,7 @@ export async function uploadToImgbb(image: Blob | string, key: string): Promise<
       return result.url;
     }catch{throw new UploadError('server','Secure image upload failed');}
   }
+  if(usesFirestoreBackend)throw new UploadError('badKey','Server upload disabled');
   if (!key.trim()) throw new UploadError('badKey', 'Missing upload key');
   const bytes = typeof image === 'string'
     ? Math.floor(image.length * 3 / 4) - (image.endsWith('==') ? 2 : image.endsWith('=') ? 1 : 0)

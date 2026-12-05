@@ -34,7 +34,7 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
       const guarded={...tx,set(path,value){
         // Explicit business allowlist. Never modify activation, admins or payment ledger.
         const mediaPath=path==='n99MediaQuota/global'||/^n99MediaQuota\/admin_[^/]+$/.test(path);
-        if(options.mediaUpload===true){if(!mediaPath)fail('production-write-forbidden',403);return tx.set(path,value);}
+        if(options.mediaUpload===true){if(env.N99_PRODUCTION_MEDIA!=='enabled'||!mediaPath)fail('production-write-forbidden',403);return tx.set(path,value);}
         const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
         if(!allowed)fail('production-write-forbidden',403);
         if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd'&&!(value?.order?.tolov==='payme'&&paymentApproved))fail('production-payment-disabled',409);
