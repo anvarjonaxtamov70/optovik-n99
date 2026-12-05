@@ -79,14 +79,17 @@ export function createPaymeHandler({service,username,key,enabled=false,receiptsE
    if(rec(body)&&Number.isSafeInteger(body.id))id=body.id;
    if(!await authorized(request.headers.get('Authorization'),username,key))fail(-32504);
    if(enabled!==true||!service)fail(-32400);
-   if(rec(body)&&body.method==='SetFiscalData'&&receiptsEnabled===true){
+   if(rec(body)&&body.method==='SetFiscalData'){
     fiscalCall=true;
+    // The documented callback may omit the outer RPC id. Keep the disabled
+    // method rejection consistent without invoking the service or storage.
+    if(receiptsEnabled!==true)fail(-32601);
     const p=body.params;
     if(!rec(p)||!tid(p.id)||!['PERFORM','CANCEL'].includes(p.type)||Object.keys(p).some(k=>!['id','type','fiscal_data'].includes(k))||(body.id!==undefined&&id===null)||(body.jsonrpc!==undefined&&body.jsonrpc!=='2.0'))fail(-32602);
     let data;try{data=normalizeFiscalReceipt(p.fiscal_data);}catch{fail(-32602);}
     const result=await service('SetFiscalData',{id:p.id,type:p.type,fiscal_data:data});
     if(result?.success!==true)fail(-32400);
-    if(body.id===undefined)return new Response(JSON.stringify({result:{success:true}}),{status:200,headers:{'Content-Type':'text/json; charset=utf-8','Cache-Control':'no-store'}});
+    if(body.id===undefined)return new Response(JSON.stringify({result:{success:true}}),{status:200,headers:{'Content-Type':'text/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
     return reply(id,{success:true});
    }
    if(!rec(body)||id===null||typeof body.method!=='string'||!rec(body.params)||(body.jsonrpc!==undefined&&body.jsonrpc!=='2.0'))fail(-32600);
@@ -103,7 +106,7 @@ export function createPaymeHandler({service,username,key,enabled=false,receiptsE
    if(fiscalCall){
     const message=(messages[code]??messages[-32400])[1];
     const result={error:{code,message},...(id===null?{}:{id})};
-    return new Response(JSON.stringify(result),{status:200,headers:{'Content-Type':'text/json; charset=utf-8','Cache-Control':'no-store'}});
+    return new Response(JSON.stringify(result),{status:200,headers:{'Content-Type':'text/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
    }
    const data=code===-31050?'order_id':code===-32601&&typeof e.data==='string'?e.data:null;
    return errorReply(id,code,data);
