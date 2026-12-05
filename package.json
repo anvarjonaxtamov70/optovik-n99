@@ -64,8 +64,8 @@
     "@expo/fingerprint": {
       "minimatch": "10.2.6"
     },
-    "cross-spawn": "7.1.0",
-    "websocket-driver": "0.8.2",
+    "cross-spawn": "7.1.1",
+    "websocket-driver": "0.8.3",
     "ws@7": "7.5.14"
   }
 }
