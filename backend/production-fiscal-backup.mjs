@@ -78,3 +78,36 @@ export async function verifyFiscalReadback({readOnlyRun,operation,batchId,envelo
  ok(changes.size===0,'fiscal-readback-mismatch');
  return {verified:true,products:before.products.length,changed:record.changes.length,operation};
 }
+
+// Reconcile a lost commit response using the exact original request and backup.
+// Rebuild the expected transaction only in memory, then compare one independent
+// read-only snapshot. Never grant retry permission, even if no commit is observed.
+export async function reconcileFiscalOutcome({readOnlyRun,operation,request,envelope,key}){
+ const a=request?.authorization;
+ ok(['apply','rollback'].includes(operation)&&a?.operation===operation,'fiscal-reconciliation-input');
+ const backup=openFiscalSnapshot(envelope,key,a.backupSha256);
+ ok(backup.batchId===request.batchId,'fiscal-reconciliation-input');
+ const docs=new Map([[markerPath,structuredClone(backup.marker)],[auditPath(backup.batchId),structuredClone(backup.audit)],[undoPath(backup.batchId),structuredClone(backup.rollback)],...backup.products.map(p=>[p.path,structuredClone(p.value)])]);
+ const memoryRun=async task=>{
+  const staged=new Map();
+  const result=await task({
+   get:async p=>{ok(!staged.size&&docs.has(p),'fiscal-reconciliation-path');return structuredClone(docs.get(p));},
+   query:async q=>{ok(!staged.size&&same(q,query),'fiscal-reconciliation-query');return backup.products.map(p=>({path:p.path,value:structuredClone(docs.get(p.path))}));},
+   set:(p,v)=>{ok(docs.has(p),'fiscal-reconciliation-path');staged.set(p,structuredClone(v));}
+  });
+  for(const [p,v] of staged)docs.set(p,v);
+  return result;
+ };
+ // Historical request time is intentional: this reconstructs expected effects,
+ // not current authorization. Expiration never grants permission to write.
+ await executeBackedFiscalOperation({run:memoryRun,operation,request,envelope,key});
+ const expected={...backup,marker:docs.get(markerPath),audit:docs.get(auditPath(backup.batchId)),rollback:docs.get(undoPath(backup.batchId)),products:backup.products.map(p=>({path:p.path,value:docs.get(p.path)}))};
+ let status='INDETERMINATE';
+ try{
+  const current=await captureFiscalSnapshot(readOnlyRun,backup.batchId);
+  if(same(current,expected))status='COMMIT_VERIFIED';
+  else if(same(current,backup))status='NO_COMMIT_OBSERVED';
+  else status='CONFLICT';
+ }catch{/* read failure is not proof of a failed commit */}
+ return {status,operation,automaticRetryAllowed:false,productionAuthorized:false,productionWrites:0};
+}
