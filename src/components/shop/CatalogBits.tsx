@@ -8,6 +8,7 @@ import { CAR_MODELS, CATEGORIES, categoryFor, categoryIcon, categoryLabel, type 
 import { useT } from '../../i18n';
 import { openList } from '../../lib/nav';
 import { retryCatalog, useCatalogStatus, usePlaceholderCatalog } from '../../state/catalog';
+import { useAccount } from '../../state/account';
 import { colors, radius, shadow } from '../../theme/tokens';
 import { GlassFill } from '../ui/Glass';
 import { Icon, PartIcon, type IconName } from '../ui/Icon';
@@ -91,7 +92,11 @@ export function SearchPill({ placeholder, onPress }: { placeholder: string; onPr
 export function CatalogNotice() {
   const status = useCatalogStatus();
   const placeholder = usePlaceholderCatalog();
+  const account = useAccount();
   const { t } = useT();
+  if (!account.uid && account.problem) {
+    return <Notice icon="alert-circle-outline" text={t(account.problem==='auth-disabled'?'identity.providerError':account.problem==='rate'?'identity.rateError':'identity.networkError')} tone="warning" action={t('common.retry')} onAction={retryCatalog} />;
+  }
   if (status === 'offline' || status === 'error') {
     return <Notice icon="cloud-offline-outline" text={t('common.offline')} action={t('common.retry')} onAction={retryCatalog} />;
   }
