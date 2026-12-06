@@ -10,7 +10,7 @@ import { createStore, useStore } from '../lib/store';
 import { readLocal, saveLocal } from '../lib/storage';
 import { candidateRequest,usesFirestoreBackend } from '../lib/orderBackend';
 import { candidateAck } from '../lib/candidateData';
-import { ownedProfile } from '../domain/customerIdentity';
+import { ownedProfile, maySignInWithoutGuest } from '../domain/customerIdentity';
 import {createProfileWriteQueue} from '../domain/profileWriteQueue';
 import { resetDeliveryDraft } from './delivery';
 
@@ -117,6 +117,14 @@ export function ensureCustomer(): Promise<string> {
     })
     .finally(() => { pending = null; });
   return pending;
+}
+
+/** Recover existing email accounts if the anonymous provider is unavailable. Share the bootstrap lock. */
+export async function signInCustomerWithoutGuest(email:string,password:string):Promise<string>{
+ const state=accountStore.get();
+ if(IS_WEB||!usesFirestoreBackend||auth.currentUser||!maySignInWithoutGuest(state.ready,state.uid,state.problem,pending!==null))throw new Error('Account changed');
+ pending=signInWithEmailAndPassword(auth,email.trim(),password).then(result=>result.user.uid).finally(()=>{pending=null;});
+ return pending;
 }
 
 export async function saveProfile(profile: Profile, expectedUid=auth.currentUser?.uid) {

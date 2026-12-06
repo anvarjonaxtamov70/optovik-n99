@@ -58,14 +58,14 @@ export default function CustomerAccountScreen(){
   return <View style={styles.root}>
     <Header title={t('identity.title')}/>
     <FormScroll contentContainerStyle={styles.body}>
-      {!customerIdentityEnabled?<Txt>{t('identity.unavailable')}</Txt>:!account.ready||!account.uid?<Txt>{t('identity.unavailable')}</Txt>:account.anonymous?<>
+      {!customerIdentityEnabled?<Txt>{t('identity.unavailable')}</Txt>:!account.ready||(!account.uid&&account.problem!=='auth-disabled')?<Txt>{t('identity.unavailable')}</Txt>:account.anonymous?<>
         <Card style={styles.gap}>
           <Txt variant="h3">{t('identity.title')}</Txt>
-          <Txt variant="small">{t('identity.linkHint')}</Txt>
+          <Txt variant="small">{t(account.uid?'identity.linkHint':'identity.providerError')}</Txt>
           <Field label={t('identity.email')} value={email} onChangeText={v=>{setEmail(v);setErrorKey(null);}} editable={!busy} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" autoComplete="email" maxLength={254}/>
           <Field label={t('identity.password')} value={password} onChangeText={v=>{setPassword(v);setErrorKey(null);}} editable={!busy} secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={128}/>
           {errorKey?<Notice icon="alert-circle-outline" tone="warning" text={t(errorKey)}/>:null}
-          <Button title={t('identity.link')} loading={busy} disabled={!validEmail||!validPassword} onPress={()=>{void act('link');}}/>
+          {account.uid?<Button title={t('identity.link')} loading={busy} disabled={!validEmail||!validPassword} onPress={()=>{void act('link');}}/>:null}
           <Button title={t('identity.login')} variant="outline" disabled={busy||!validEmail||!validPassword} onPress={()=>{void act('login');}}/>
           <Button title={t('identity.reset')} variant="ghost" disabled={busy} onPress={()=>{void act('reset');}}/>
         </Card>
