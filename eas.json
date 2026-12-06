@@ -1,8 +1,37 @@
 {
-  "cli": { "version": ">= 16.0.0" },
-  "build": {
-    "preview": { "distribution": "internal", "android": { "buildType": "apk" } },
-    "production": { "autoIncrement": true }
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "local"
   },
-  "submit": { "production": {} }
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "production": {
+      "autoIncrement": true
+    },
+    "cash-preview": {
+      "distribution": "internal",
+      "channel": "cash-release",
+      "environment": "production",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_NO_DOTENV": "1",
+        "EXPO_PUBLIC_N99_ENV": "production",
+        "EXPO_PUBLIC_N99_BACKEND": "firestore-production",
+        "EXPO_PUBLIC_N99_PRODUCTION_CLIENT": "enabled",
+        "EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN": "https://optovik-n99-business-gateway.anvarjonaxtamov.workers.dev",
+        "EXPO_PUBLIC_N99_PRODUCTION_MEDIA": "disabled",
+        "EXPO_PUBLIC_N99_PRODUCTION_PAYME": "disabled"
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
 }

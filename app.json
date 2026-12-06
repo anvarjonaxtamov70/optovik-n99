@@ -26,7 +26,8 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "uz.optovikn99.app"
+      "package": "uz.optovikn99.app",
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png",
