@@ -62,7 +62,11 @@ export async function productionIdentity(request,env,deadline,{fetcher=fetch,clo
  check(Array.isArray(account?.users)&&account.users.length===1);
  const user=account.users[0];
  check(record(user)&&user.localId===claims.sub&&(user.disabled===undefined||user.disabled===false)&&!Object.hasOwn(user,'tenantId'));
- // Require an explicit revocation boundary. Validate real provider compatibility before deployment.
- check(typeof user.validSince==='string'&&/^\d{1,16}$/.test(user.validSince)&&seconds(Number(user.validSince))&&claims.auth_time>=Number(user.validSince)&&validTime());
+ // Firebase Admin SDK permits an absent revocation boundary. Limit compatibility to
+ // signed anonymous identities; a present boundary must still be well formed and enforced.
+ // The live lookup must succeed and match the non-disabled account above on every request.
+ if(!Object.hasOwn(user,'validSince'))check(claims.firebase.sign_in_provider==='anonymous');
+ else check(typeof user.validSince==='string'&&/^\d{1,16}$/.test(user.validSince)&&seconds(Number(user.validSince))&&claims.auth_time>=Number(user.validSince));
+ check(validTime());
  return claims.sub;
 }
