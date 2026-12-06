@@ -79,3 +79,11 @@ test('unpaid canceled order cannot receive a sale or refund fiscal receipt',asyn
  for(const type of ['PERFORM','CANCEL'])await assert.rejects(f.callback(type),{code:-32602});
  assert.deepEqual(f.db,before);
 });
+
+test('required fiscal callback fails closed if immutable snapshot is missing',async()=>{
+ const f=await fixture();await f.perform();
+ const original=structuredClone(f.db.get(op)),missing={...original};delete missing.paymeFiscalDetail;f.db.set(op,missing);
+ const before=structuredClone(f.db);
+ await assert.rejects(f.callback('PERFORM'),{code:-32400});assert.deepEqual(f.db,before);
+ f.db.set(op,original);assert.deepEqual(await f.callback('PERFORM'),{success:true});
+});
