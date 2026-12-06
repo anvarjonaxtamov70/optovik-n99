@@ -105,7 +105,7 @@ export function firestorePaymeAtomic(run,{statement=false,fiscalRequired=false}=
     const o=verifyEntry(e);
     const paid=t.state===2,refunded=t.state===-2;
     if((!paid&&!refunded)||o.tolov!=='payme'||e.paymeTransaction!==t.id||sumToTiyin(o.jami)!==t.amount||o.paymentStatus!==(paid?'paid':'refunded')||o.zaxira!==paid||(paid?!['tasdiqlandi','tayyor','yolda','yetkazildi'].includes(o.holat):o.holat!=='bekor'))fail();
-    if(e.paymeFiscalDetail!==undefined){try{validateFiscalDetail(o,e.paymeFiscalDetail);}catch{fail();}}
+    if(fiscalRequired||e.paymeFiscalDetail!==undefined){try{validateFiscalDetail(o,e.paymeFiscalDetail);}catch{fail();}}
    },
    payOrder:async(id,tid,amount,now)=>{
     const {e,o}=await bound(id,tid,false);
