@@ -56,3 +56,14 @@ test('provider errors fail closed and do not leak account or token details',asyn
   const m=mock({status});await assert.rejects(run(token(),m),{status:status===400?401:503});
  }
 });
+
+test('fresh anonymous accounts with absent revocation boundary are accepted only after verified live lookup',async()=>{
+ const anonymous={firebase:{sign_in_provider:'anonymous'}};
+ const m=mock({user:{localId:claim.sub}});
+ assert.equal(await run(token(anonymous),m),claim.sub);assert.equal(m.calls.length,2);
+ for(const user of [{localId:claim.sub,disabled:true},{localId:'other'},{localId:claim.sub,tenantId:'foreign'},{localId:claim.sub,validSince:String(now-99)},{localId:claim.sub,validSince:null},{localId:claim.sub,validSince:''},{localId:claim.sub,validSince:0},{localId:claim.sub,validSince:'bad'}])await assert.rejects(run(token(anonymous),mock({user})),{status:401});
+ assert.equal(await run(token(anonymous),mock({user:{localId:claim.sub,validSince:String(now-100)}})),claim.sub);
+ await assert.rejects(run(token(anonymous),mock({user:{localId:claim.sub},status:400})),{status:401});
+ await assert.rejects(run(token(anonymous,{},true),mock({user:{localId:claim.sub}})),{status:401});
+ await assert.rejects(run(token(),mock({user:{localId:claim.sub}})),{status:401});
+});
