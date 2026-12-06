@@ -1,5 +1,6 @@
 // Firestore REST transaction runner for the isolated staging project only.
 // No service key, client token or credentials are stored here. Never import from the app.
+import {validateProductFiscal} from './payme-fiscal.mjs';
 const STAGING_DATABASE='projects/optovik-n99-staging/databases/(default)';
 const PRODUCTION_DATABASE='projects/optovikn99/databases/(default)';
 const fail=(message,status=503)=>{throw Object.assign(new Error(message),{status});};
@@ -76,7 +77,7 @@ export function fiscalTransactionScope({operation,batchId,productPaths}){
     const result=await task({
       get,
       async query(q){
-        if(staged.size||operation!=='apply'||!sameJson(q,fiscalQuery))fail('fiscal-query-forbidden',403);
+        if(staged.size||!sameJson(q,fiscalQuery))fail('fiscal-query-forbidden',403);
         const rows=await tx.query(fiscalQuery);
         if(rows.length!==products.size||new Set(rows.map(r=>r.path)).size!==products.size||rows.some(r=>!products.has(r.path)))fail('fiscal-catalog-scope',409);
         for(const r of rows)before.set(r.path,r.value);
@@ -92,6 +93,7 @@ export function fiscalTransactionScope({operation,batchId,productPaths}){
           const strip=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!['fiscal','revision','updatedAt'].includes(k)));
           if(!sameJson(strip(old),strip(v)))fail('fiscal-business-fields-forbidden',403);
           if(operation==='apply'&&(!(old.fiscal===null||old.fiscal===undefined)||!v.fiscal||typeof v.fiscal!=='object'||Array.isArray(v.fiscal)))fail('fiscal-product-write-forbidden',403);
+          if(operation==='apply')validateProductFiscal(v.fiscal);
           if(operation==='rollback'&&(!old.fiscal||!(v.fiscal===null||v.fiscal===undefined)))fail('fiscal-product-write-forbidden',403);
         }else fail('fiscal-path-forbidden',403);
         staged.add(p);tx.set(p,v);
