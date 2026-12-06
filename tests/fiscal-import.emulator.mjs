@@ -79,11 +79,29 @@ test('fiscal transaction rehearsal in fresh local emulator',async t=>{
   assert.equal(fiscalDigest(await read(audit(batch))),result.auditSha256);
   await assert.rejects(apply(req),/rolled-back/);
  });
+ await t.test('encrypted backup bound import and rollback with independent real emulator readback',async()=>{
+  const {captureFiscalSnapshot,sealFiscalSnapshot,executeBackedFiscalOperation,verifyFiscalReadback}=await import('../backend/production-fiscal-backup.mjs');
+  const key=Buffer.alloc(32,7),batchId='7'.repeat(32),at=now+2;
+  const readOnlyRun=task=>run(task,{readOnly:true});
+  const prepare=async(operation,req)=>{
+   const snapshot=await captureFiscalSnapshot(readOnlyRun,batchId),{envelope,sha256}=sealFiscalSnapshot(snapshot,key);
+   req.authorization.backupSha256=sha256;
+   return {run,operation,request:req,envelope,key};
+  };
+  const check=(p,result)=>verifyFiscalReadback({readOnlyRun,operation:p.operation,batchId,envelope:p.envelope,key,backupSha256:p.request.authorization.backupSha256,result});
+  const before=await readAll(),p=await prepare('apply',request(batchId,reviewFor(before),at));
+  const result=await executeBackedFiscalOperation(p);assert.equal(result.applied,4);assert.equal((await check(p,result)).verified,true);
+  await assert.rejects(executeBackedFiscalOperation(p),/backup-stale/);
+  const u=await prepare('rollback',reverse(batchId,result.auditSha256,at+1)),rr=await executeBackedFiscalOperation(u);
+  assert.equal(rr.rolledBack,4);assert.equal((await check(u,rr)).verified,true);
+  const restored=await readAll();
+  for(let i=0;i<5;i++)assert.deepEqual(restored[i],i===2?before[i]:{...before[i],revision:before[i].revision+2,updatedAt:at+1});
+ });
  await t.test('later inventory edit blocks all rollback writes in the real emulator',async()=>{
-  const before=await readAll(),r=await apply(request(second,reviewFor(before),now+2));
-  await run(async tx=>{const p=await tx.get(productPaths[4]);tx.set(productPaths[4],{...p,qoldiq:p.qoldiq+1,revision:p.revision+1,updatedAt:now+3});});
+  const before=await readAll(),r=await apply(request(second,reviewFor(before),now+4));
+  await run(async tx=>{const p=await tx.get(productPaths[4]);tx.set(productPaths[4],{...p,qoldiq:p.qoldiq+1,revision:p.revision+1,updatedAt:now+5});});
   const changed=await readAll();
-  await assert.rejects(rollback(reverse(second,r.auditSha256,now+4)),/product-changed/);
+  await assert.rejects(rollback(reverse(second,r.auditSha256,now+6)),/product-changed/);
   assert.deepEqual(await readAll(),changed);assert.equal(await read(undo(second)),null);
  });
 });
