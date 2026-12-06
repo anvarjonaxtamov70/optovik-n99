@@ -44,6 +44,64 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
     },{readOnly:options.readOnly===true});
   };
 }
+// Dormant operator-only capability. Never called from a Worker or client route.
+// A separate trusted operator must verify authorization, backup and maintenance.
+export function productionFirestoreFiscalRunner({env,token,deadline,fetcher=fetch,clock=Date.now,operation,batchId,productPaths}){
+  const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
+  if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_FISCAL_IMPORT!=='enabled'||env?.N99_PAYME_MODE!=='disabled'||env?.N99_PRODUCTION_PAYME!=='disabled'||env?.N99_PAYME_FISCAL!=='disabled'||env?.N99_PAYME_RECEIPTS!=='disabled'||env?.N99_PRODUCTION_PAYME_EXPIRY!=='disabled'||env?.N99_PRODUCTION_PAYME_AUTH_PROBE!=='disabled'||!/^[a-f0-9]{32}$/.test(release??'')||!/^[a-f0-9]{64}$/.test(source??''))fail('production-fiscal-disabled',403);
+  const scope=fiscalTransactionScope({operation,batchId,productPaths});
+  const run=makeRunner({token,deadline,fetcher,clock,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
+  return task=>run(async tx=>{
+    const marker=await tx.get('n99Settings/dataset');
+    if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||marker.payme!==undefined)fail('production-fiscal-marker',403);
+    return scope(task,tx,marker);
+  });
+}
+const fiscalQuery={from:[{collectionId:'products',allDescendants:true}],where:{fieldFilter:{field:{fieldPath:'archived'},op:'EQUAL',value:{booleanValue:false}}},orderBy:[{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit:21};
+function sameJson(a,b){
+  if(a===b)return true;
+  if(a===null||b===null||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+  const keys=Object.keys(a);
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&sameJson(a[k],b[k]));
+}
+// Capability-level enforcement independent of the transaction core. A task cannot
+// write stock, price, identities, dataset markers, orders or payment ledgers.
+export function fiscalTransactionScope({operation,batchId,productPaths}){
+  if(!['apply','rollback'].includes(operation)||typeof batchId!=='string'||!/^[a-f0-9]{32}$/.test(batchId)||!Array.isArray(productPaths)||productPaths.length<1||productPaths.length>20||new Set(productPaths).size!==productPaths.length||productPaths.some(p=>typeof p!=='string'||!/^n99Categories\/[^/]+\/products\/[^/]+$/.test(p)))fail('invalid-fiscal-scope',403);
+  productPaths.forEach(documentPath);
+  const products=new Set(productPaths),markerPath='n99Settings/dataset',audit='n99FiscalImports/'+batchId,rollback='n99FiscalRollbacks/'+batchId,allowed=new Set([...products,markerPath,audit,rollback]),record=operation==='apply'?audit:rollback;
+  return async(task,tx,marker)=>{
+    const before=new Map([[markerPath,marker]]),staged=new Set();
+    const get=async p=>{if(!allowed.has(p))fail('fiscal-path-forbidden',403);if(staged.size)fail('read-after-write');if(!before.has(p))before.set(p,await tx.get(p));return structuredClone(before.get(p));};
+    const result=await task({
+      get,
+      async query(q){
+        if(staged.size||operation!=='apply'||!sameJson(q,fiscalQuery))fail('fiscal-query-forbidden',403);
+        const rows=await tx.query(fiscalQuery);
+        if(rows.length!==products.size||new Set(rows.map(r=>r.path)).size!==products.size||rows.some(r=>!products.has(r.path)))fail('fiscal-catalog-scope',409);
+        for(const r of rows)before.set(r.path,r.value);
+        return structuredClone(rows);
+      },
+      set(p,v){
+        if(staged.has(p)||!before.has(p))fail('fiscal-write-without-read',403);
+        const old=before.get(p);
+        if(p===record){
+          if(old!==null||v?.batchId!==batchId||v?.version!==1)fail('fiscal-audit-write-forbidden',403);
+        }else if(products.has(p)){
+          if(!old||old.archived!==false||!Number.isSafeInteger(old.revision)||v?.revision!==old.revision+1||!Number.isSafeInteger(v.updatedAt)||v.updatedAt<1||v.updatedAt<(old.updatedAt??0))fail('fiscal-product-write-forbidden',403);
+          const strip=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!['fiscal','revision','updatedAt'].includes(k)));
+          if(!sameJson(strip(old),strip(v)))fail('fiscal-business-fields-forbidden',403);
+          if(operation==='apply'&&(!(old.fiscal===null||old.fiscal===undefined)||!v.fiscal||typeof v.fiscal!=='object'||Array.isArray(v.fiscal)))fail('fiscal-product-write-forbidden',403);
+          if(operation==='rollback'&&(!old.fiscal||!(v.fiscal===null||v.fiscal===undefined)))fail('fiscal-product-write-forbidden',403);
+        }else fail('fiscal-path-forbidden',403);
+        staged.add(p);tx.set(p,v);
+      }
+    });
+    if(staged.size&&!staged.has(record))fail('fiscal-audit-required',403);
+    return result;
+  };
+}
+
 // Merchant-only capability; the trusted production entrypoint supplies authentication.
 // Separate approval from the cash cutover; no client may select this runner.
 export function productionPaymeEnabled(env){
