@@ -20,14 +20,14 @@ try{
  // Deployment must also protect the code and runtime against the operator.
  const git=(...args)=>execFileSync('/usr/bin/git',['-C',root,...args],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}).trim();
  if(git('rev-parse','HEAD')!==input.intent.commit||git('status','--porcelain','--untracked-files=all'))throw Error('fiscal-host-checkout');
- const {trust}=await loadHostTrust(input.intent);
+ const {config,trust}=await loadHostTrust(input.intent);
  const preview=inspectHostInput(input,trust,Date.now());
  if(mode==='preview')console.log(JSON.stringify(preview,null,2));
  else{
   const runtime=await createInstalledFiscalRuntime({input,sourceToken:async()=>{
    // Preinstalled authenticated gcloud on the independently administered host.
    // Source token never enters command arguments, stdout or the journal.
-   return execFileSync('/usr/bin/gcloud',['auth','print-access-token','--quiet'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}).trim();
+   return execFileSync('/usr/bin/gcloud',['auth','print-access-token','--account='+config.brokerAccount,'--quiet'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','ignore']}).trim();
   }});
   const result=await createFiscalOperator(runtime)(input);
   console.log(JSON.stringify(result,null,2));
