@@ -75,7 +75,7 @@ export async function loadHostTrust(intent,root='/etc/n99-fiscal'){
  const config=await readTrustedJson(join(root,'host.json'),65536);
  ok(exact(config,['version','executionEnabled','reviewedCommit','operatorUid','operatorIdentity','brokerAccount','trustedKeys'])&&config.version===1&&typeof config.executionEnabled==='boolean'&&
  config.reviewedCommit===intent.commit&&hex(config.reviewedCommit,40)&&Number.isSafeInteger(config.operatorUid)&&config.operatorUid>0&&config.operatorUid===process.getuid()&&
- typeof config.operatorIdentity==='string'&&config.operatorIdentity.length>0&&typeof config.brokerAccount==='string'&&/^[^\\s@]+@[^\\s@]+$/.test(config.brokerAccount),'fiscal-host-config');
+ typeof config.operatorIdentity==='string'&&config.operatorIdentity.length>0&&typeof config.brokerAccount==='string'&&/^[^\s@]+@[^\s@]+$/.test(config.brokerAccount),'fiscal-host-config');
  const dir=join(root,'evidence',fiscalDigest(intent));
  await trustedDir(dir);
  const evidenceDocuments={};
