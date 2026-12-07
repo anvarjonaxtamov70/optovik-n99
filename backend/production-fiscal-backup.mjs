@@ -12,7 +12,7 @@ const envelopeHash=b=>createHash('sha256').update(b).digest('hex');
 function validate(s){
  ok(s?.format==='n99-fiscal-snapshot-v1'&&id(s.batchId)&&s.marker?.kind==='production'&&s.marker.version===1&&s.marker.state==='active'&&s.marker.authority==='firestore'&&s.marker.legacyWritesFrozen===true&&s.marker.payme===undefined&&id(s.marker.cutoverId)&&/^[a-f0-9]{64}$/.test(s.marker.sourceSha256??'')&&Array.isArray(s.products)&&s.products.length>=1&&s.products.length<=20&&Object.hasOwn(s,'audit')&&Object.hasOwn(s,'rollback'));
  const seen=new Set();
- for(const p of s.products){ok(typeof p.path==='string'&&/^n99Categories\/[^/]+\/products\/[^/]+$/.test(p.path)&&!seen.has(p.path)&&p.value?.archived===false&&Number.isSafeInteger(p.value.revision)&&p.value.revision>=0);seen.add(p.path);}
+ for(const p of s.products){ok(typeof p.path==='string'&&/^n99Categories\/[^/]+\/products\/[^/]+$/.test(p.path)&&!seen.has(p.path)&&p.value!==null&&typeof p.value==='object'&&!Array.isArray(p.value)&&(p.value.archived===false||!Object.hasOwn(p.value,'archived'))&&Number.isSafeInteger(p.value.revision)&&p.value.revision>=0);seen.add(p.path);}
  return s;
 }
 async function capture(tx,batchId){
