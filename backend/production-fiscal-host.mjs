@@ -5,6 +5,7 @@ import {resolve,dirname,join} from 'node:path';
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {fiscalDigest} from './production-fiscal-import.mjs';
 import {reviewFiscalReadiness} from './production-fiscal-readiness-gate.mjs';
+import {reviewProductionFiscalCatalog} from './production-fiscal-review.mjs';
 import {openFiscalSnapshot} from './production-fiscal-backup.mjs';
 
 const ok=(v,reason='fiscal-host-refused')=>{if(!v)throw Error(reason);};
@@ -93,7 +94,14 @@ export function inspectHostInput(input,trust,now){
  const backup=openFiscalSnapshot(envelope,key,intent.backupSha256);
  ok(backup.batchId===intent.batchId&&backup.marker.cutoverId===intent.cutoverId&&backup.marker.sourceSha256===intent.sourceSha256&&
  (intent.operation==='apply'?backup.audit===null&&backup.rollback===null:backup.audit!==null&&backup.rollback===null&&fiscalDigest(backup.audit)===auditSha256),'fiscal-host-backup');
- return {mode:'OFFLINE_ONLY',intentSha256:gate.intentSha256,products:backup.products.length,productionAuthorized:false,productionWrites:0};
+ let plannedChanges=null;
+ if(intent.operation==='apply'){
+  const items=backup.products.map(p=>{const parts=p.path.split('/');return {cat:decodeURIComponent(parts[1]),id:decodeURIComponent(parts[3]),data:p.value};});
+  const plan=reviewProductionFiscalCatalog({items,next:null},review);
+  ok(plan.ready,'fiscal-host-catalog-review');
+  plannedChanges=plan.patches.length;
+ }
+ return {mode:'OFFLINE_ONLY',intentSha256:gate.intentSha256,products:backup.products.length,plannedChanges,productionAuthorized:false,productionWrites:0};
 }
 
 // Persistent SINGLE HOST journal. The independent admin must prevent multiple
@@ -159,6 +167,7 @@ export async function createInstalledFiscalRuntime({input,sourceToken,root='/etc
  const current=async()=>{
   const fresh=await loadHostTrust(intent,root);
   ok(fresh.config.executionEnabled===true&&fiscalDigest(fresh.config)===fiscalDigest(config),'fiscal-host-disabled');
+  for(const name of evidenceNames)ok(hash(fresh.trust.evidenceDocuments[name])===input.evidence[name],'fiscal-host-evidence-mismatch');
   return verifyHostLease(await readTrustedJson(leasePath,65536),{intent,trustedKeys:trust.trustedKeys,operator:config.operatorIdentity,now:clock()});
  };
  return {
