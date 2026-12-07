@@ -89,7 +89,7 @@ export function fiscalTransactionScope({operation,batchId,productPaths}){
         if(p===record){
           if(old!==null||v?.batchId!==batchId||v?.version!==1)fail('fiscal-audit-write-forbidden',403);
         }else if(products.has(p)){
-          if(!old||old.archived!==false||!Number.isSafeInteger(old.revision)||v?.revision!==old.revision+1||!Number.isSafeInteger(v.updatedAt)||v.updatedAt<1||v.updatedAt<(old.updatedAt??0))fail('fiscal-product-write-forbidden',403);
+          if(!old||(old.archived!==false&&Object.hasOwn(old,'archived'))||!Number.isSafeInteger(old.revision)||v?.revision!==old.revision+1||!Number.isSafeInteger(v.updatedAt)||v.updatedAt<1||v.updatedAt<(old.updatedAt??0))fail('fiscal-product-write-forbidden',403);
           const strip=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!['fiscal','revision','updatedAt'].includes(k)));
           if(!sameJson(strip(old),strip(v)))fail('fiscal-business-fields-forbidden',403);
           if(operation==='apply'&&(!(old.fiscal===null||old.fiscal===undefined)||!v.fiscal||typeof v.fiscal!=='object'||Array.isArray(v.fiscal)))fail('fiscal-product-write-forbidden',403);

@@ -30,7 +30,7 @@ async function guardDataset(tx,a){
  ok(m?.kind==='production'&&m.version===1&&m.state==='active'&&m.authority==='firestore'&&m.legacyWritesFrozen===true&&m.cutoverId===a.cutoverId&&m.sourceSha256===a.sourceSha256&&Number.isSafeInteger(m.documents)&&m.documents>0&&m.payme===undefined,'fiscal-cash-only-required');
 }
 function validProduct(p,now){
- return rec(p)&&p.archived===false&&Number.isSafeInteger(p.revision)&&p.revision>=0&&p.revision<Number.MAX_SAFE_INTEGER-1&&Number.isSafeInteger(p.narxi)&&p.narxi>=0&&p.narxi<=1000000000&&Number.isSafeInteger(p.qoldiq)&&p.qoldiq>=0&&p.qoldiq<=1000000&&(p.updatedAt===undefined||(time(p.updatedAt)&&p.updatedAt<=now));
+ return rec(p)&&(p.archived===false||!Object.hasOwn(p,'archived'))&&Number.isSafeInteger(p.revision)&&p.revision>=0&&p.revision<Number.MAX_SAFE_INTEGER-1&&Number.isSafeInteger(p.narxi)&&p.narxi>=0&&p.narxi<=1000000000&&Number.isSafeInteger(p.qoldiq)&&p.qoldiq>=0&&p.qoldiq<=1000000&&(p.updatedAt===undefined||(time(p.updatedAt)&&p.updatedAt<=now));
 }
 function row(r){
  const parts=r.path.split('/');

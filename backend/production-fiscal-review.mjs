@@ -12,7 +12,7 @@ export function reviewProductionFiscalCatalog(snapshot,review){
  if(!exact(review,['version','project','catalogSourceRef','accountantApprovalRef','products'])||review.version!==1||review.project!=='optovikn99'||!str(review.catalogSourceRef)||!Array.isArray(review.products)||review.products.length!==snapshot.items.length)fail();
  const map=new Map(), root={tovarlar:Object.create(null)};
  for(const row of snapshot.items){
-  if(!rec(row)||!key(row.cat)||!key(row.id)||!rec(row.data)||row.data.archived!==false||!str(row.data.nomi)||!str(row.data.artikul)||!rev(row.data.revision)||!str(row.data.birlik))fail();
+  if(!rec(row)||!key(row.cat)||!key(row.id)||!rec(row.data)||(row.data.archived!==false&&Object.hasOwn(row.data,'archived'))||!str(row.data.nomi)||!str(row.data.artikul)||!rev(row.data.revision)||!str(row.data.birlik))fail();
   const k=JSON.stringify([row.cat,row.id]);
   if(map.has(k))fail();map.set(k,row.data);
   (root.tovarlar[row.cat]??=Object.create(null))[row.id]=row.data;

@@ -26,7 +26,7 @@ function reverse(batchId,auditSha256,at=now+1){return {batchId,auditSha256,now:a
 const apply=req=>applyFiscalImport(run,req);
 const rollback=req=>rollbackFiscalImport(run,req);
 test('fiscal transaction rehearsal in fresh local emulator',async t=>{
- const initial=productPaths.map((_,i)=>({nomi:'Synthetic headlight '+i,artikul:'SYN-'+i,birlik:'dona',archived:false,revision:i+1,narxi:100+i,qoldiq:i,updatedAt:now-1,...(i===1?{fiscal:null}:i===2?{fiscal:{...fiscal}}:{})}));
+ const initial=productPaths.map((_,i)=>({nomi:'Synthetic headlight '+i,artikul:'SYN-'+i,birlik:'dona',...(i%2===0?{}:{archived:false}),revision:i+1,narxi:100+i,qoldiq:i,updatedAt:now-1,...(i===1?{fiscal:null}:i===2?{fiscal:{...fiscal}}:{})}));
  await t.test('fresh namespace, fixed loopback and synthetic seed',async()=>{
   assert.throws(()=>localFirestoreRunner({host:'firestore.googleapis.com',deadline:Date.now()+1000}),/local-emulator-required/);
   assert.equal(await read(paths.dataset),null,'fresh emulator required; never reuse previous namespace');
