@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {createFiscalOperator} from '../backend/production-fiscal-operator.mjs';
 import {captureFiscalSnapshot,sealFiscalSnapshot} from '../backend/production-fiscal-backup.mjs';
+import {fiscalTransactionScope} from '../backend/firestore-rest.mjs';
 import {fiscalDigest} from '../backend/production-fiscal-import.mjs';
 import {fiscalApprovalMessage,fiscalRequiredPermissions} from '../backend/production-fiscal-readiness-gate.mjs';
 
@@ -17,8 +18,8 @@ async function fixture(){
  const paths=Array.from({length:5},(_,i)=>'n99Categories/synthetic/products/item-'+i);
  const initial=paths.map((_,i)=>({nomi:'Synthetic headlight '+i,artikul:'SYN-'+i,birlik:'dona',...(i%2?{archived:false}:{}),revision:1,narxi:100+i,qoldiq:6,updatedAt:now-10}));
  const db=new Map([[markerPath,{kind:'production',version:1,state:'active',authority:'firestore',legacyWritesFrozen:true,cutoverId,sourceSha256,documents:5}],...paths.map((p,i)=>[p,initial[i]])]);
- let writerCalls=0,readerCalls=0,claimed=false,commits=0,loseResponse=false,readFailure=false;
- const outcomes=[];
+ let writerCalls=0,readerCalls=0,commits=0,loseResponse=false,readFailure=false;
+ const outcomes=[],claims=new Set();
  const run=async(task,readOnly=false)=>{
   if(readOnly&&readFailure)throw Error('synthetic-read-failed');
   const writes=new Map();
@@ -40,9 +41,14 @@ async function fixture(){
  const resign=()=>{input.approvals=roles.map(role=>({role,identity:trustedKeys[role].identity,signature:sign(null,fiscalApprovalMessage(intent,role),privateKeys[role]).toString('base64')}));};
  resign();
  const grant={intentSha256:fiscalDigest(intent),project:intent.project,commit,operator:'synthetic-operator',readerPrincipal:effectiveIam.reader.principal,writerPrincipal:effectiveIam.writer.principal,ownerExecutionApproved:true,effectiveIamVerified:true,fullBackupVerified:true,maintenanceVerified:true,paymentNeverActivated:true,expiresAt:intent.expiresAt};
- const runtime={loadTrust:async()=>({commit,trustedKeys,evidenceDocuments}),authorize:async()=>grant,confirmCurrent:async()=>true,credential:async({role,principal,intentSha256,deadline})=>{if(role==='writer')writerCalls++;else readerCalls++;return {principal,intentSha256,expiresAt:deadline,token:'synthetic-'+role};},claimAttempt:async()=>{if(claimed)return false;claimed=true;return true;},recordOutcome:async o=>outcomes.push(o)};
- const execute=createFiscalOperator(runtime,{clock:()=>now,makeReader:()=>task=>run(task,true),makeWriter:()=>task=>run(task)});
- return {input,runtime,execute,db,paths,initial,grant,evidenceDocuments,outcomes,stats:()=>({writerCalls,readerCalls,commits}),lose:()=>{loseResponse=true;},failRead:()=>{readFailure=true;},resign};
+ const runtime={loadTrust:async()=>({commit,trustedKeys,evidenceDocuments}),authorize:async()=>grant,confirmCurrent:async()=>true,credential:async({role,principal,intentSha256,deadline})=>{if(role==='writer')writerCalls++;else readerCalls++;return {principal,intentSha256,expiresAt:deadline,token:'synthetic-'+role};},claimAttempt:async({operation,batchId})=>{const k=operation+':'+batchId;if(claims.has(k))return false;claims.add(k);return true;},recordOutcome:async o=>outcomes.push(o)};
+ const execute=createFiscalOperator(runtime,{clock:()=>now,makeReader:()=>task=>run(task,true),makeWriter:({operation,batchId,productPaths})=>task=>run(async tx=>{const marker=await tx.get(markerPath);return fiscalTransactionScope({operation,batchId,productPaths})(task,tx,marker);})});
+ return {input,runtime,execute,db,paths,initial,grant,evidenceDocuments,outcomes,stats:()=>({writerCalls,readerCalls,commits}),lose:()=>{loseResponse=true;},failRead:()=>{readFailure=true;},resign,prepareRollback:async()=>{
+  const snapshot=await captureFiscalSnapshot(task=>run(task,true),batchId),next=sealFiscalSnapshot(snapshot,key);
+  delete input.review;input.auditSha256=fiscalDigest(db.get(auditPath));input.envelope=next.envelope;
+  intent.operation='rollback';intent.reviewSha256=input.auditSha256;intent.backupSha256=next.sha256;
+  resign();grant.intentSha256=fiscalDigest(intent);
+ }};
 }
 test('no default runtime or live CLI',()=>assert.throws(()=>createFiscalOperator(),/trusted-fiscal-runtime-required/));
 test('signed evidence, independent reader and writer, exact five-product import',async()=>{
@@ -85,4 +91,13 @@ test('credential identity mismatch stops before writer execution and journal fai
  const r=await s.execute(s.input);assert.equal(r.status,'STOPPED_BEFORE_WRITE');assert.equal(s.stats().commits,0);
  const t=await fixture();t.runtime.recordOutcome=async()=>{throw Error('synthetic');};
  await assert.rejects(t.execute(t.input),/journal-failed-stop/);assert.equal(t.stats().commits,1);await assert.rejects(t.execute(t.input));assert.equal(t.stats().commits,1);
+});
+
+test('separately signed rollback restores all five products through the nested scoped writer',async()=>{
+ const s=await fixture();assert.equal((await s.execute(s.input)).status,'COMMIT_VERIFIED');
+ await s.prepareRollback();const r=await s.execute(s.input);
+ assert.equal(r.status,'COMMIT_VERIFIED');assert.equal(s.stats().commits,2);
+ for(let i=0;i<5;i++)assert.deepEqual(s.db.get(s.paths[i]),{...s.initial[i],revision:3,updatedAt:now});
+ assert.equal(s.db.get(auditPath).changes.length,5);assert.equal(s.db.get('n99FiscalRollbacks/'+batchId).count,5);
+ await assert.rejects(s.execute(s.input));assert.equal(s.stats().commits,2);
 });
