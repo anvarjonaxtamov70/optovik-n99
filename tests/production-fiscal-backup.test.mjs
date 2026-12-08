@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {fiscalTransactionScope,productionFirestoreFiscalRunner} from '../backend/firestore-rest.mjs';
 import {captureFiscalSnapshot,sealFiscalSnapshot,openFiscalSnapshot,executeBackedFiscalOperation,verifyFiscalReadback,reconcileFiscalOutcome} from '../backend/production-fiscal-backup.mjs';
 import {fiscalDigest} from '../backend/production-fiscal-import.mjs';
+import {reconcileReaderAttempt} from '../backend/production-fiscal-reader-reconciliation.mjs';
 const batch='b'.repeat(32),now=1800000000000,cutoverId='c'.repeat(32),sourceSha256='d'.repeat(64),key=Buffer.alloc(32,7);
 const markerPath='n99Settings/dataset',auditPath='n99FiscalImports/'+batch,undoPath='n99FiscalRollbacks/'+batch;
 const marker={kind:'production',version:1,state:'active',authority:'firestore',legacyWritesFrozen:true,cutoverId,sourceSha256,documents:5};
@@ -36,3 +38,78 @@ test('read failure remains indeterminate and tampered request is rejected',async
 test('legacy payload backup, scoped apply, readback and rollback preserve absent archived',async()=>{const s=fixture();for(const path of s.productPaths)delete s.db.get(path).archived;const p=await s.prepare(),before=openFiscalSnapshot(p.envelope,key,p.request.authorization.backupSha256);assert.ok(before.products.every(x=>!Object.hasOwn(x.value,'archived')));const r=await executeBackedFiscalOperation(p);assert.equal(r.applied,4);assert.equal((await verify(s,p,r)).verified,true);const u=await s.prepare('rollback',r.auditSha256),rr=await executeBackedFiscalOperation(u);assert.equal(rr.rolledBack,4);assert.equal((await verify(s,u,rr)).verified,true);assert.ok(s.productPaths.every(path=>!Object.hasOwn(s.db.get(path),'archived')));});
 test('malformed archived flag is rejected by snapshot and scoped write',async()=>{for(const flag of [true,null,0,'false',undefined]){const s=fixture(),p=s.productPaths[0];s.db.get(p).archived=flag;const before=structuredClone(s.db);const scope=fiscalTransactionScope({operation:'apply',batchId:batch,productPaths:s.productPaths});await assert.rejects(s.run(tx=>scope(async t=>{const old=await t.get(p);t.set(p,{...old,fiscal,revision:old.revision+1,updatedAt:now});},tx,marker)),/product-write-forbidden/);if(flag!==true)await assert.rejects(s.prepare(),/invalid-fiscal-backup/);assert.deepEqual(s.db,before);}});
 test('legacy fiscal write cannot silently add archived false',async()=>{const s=fixture(),p=s.productPaths[0];delete s.db.get(p).archived;const scope=fiscalTransactionScope({operation:'apply',batchId:batch,productPaths:s.productPaths});await assert.rejects(s.run(tx=>scope(async t=>{const old=await t.get(p);t.set(p,{...old,archived:false,fiscal,revision:old.revision+1,updatedAt:now});},tx,marker)),/business-fields-forbidden/);});
+
+const hashClaim=bytes=>createHash('sha256').update(bytes).digest('hex');
+function recoveryFixture(s,p,{denied=false}={}){
+ const prefix='projects/optovikn99/databases/(default)/documents';
+ const calls=[];
+ const doc=(name,value)=>({name,fields:{payload:{stringValue:JSON.stringify(value)}}});
+ const intentSha256=p.request.authorization.approvalId+'0'.repeat(32);
+ const claimBytes=Buffer.from(JSON.stringify({intentSha256,batchId:batch,operation:p.operation,request:p.request}));
+ const token='synthetic-independent-reader';
+ const fetcher=async(url,init)=>{
+  const method=url.split(':').at(-1);
+  calls.push(method);
+  assert.equal(url,`https://firestore.googleapis.com/v1/${prefix}:${method}`);
+  assert.equal(init.headers.Authorization,`Bearer ${token}`);
+  assert.equal(init.redirect,'error');
+  const body=JSON.parse(init.body);
+  if(method==='beginTransaction'){
+   assert.deepEqual(body.options,{readOnly:{}});
+   return denied?Response.json({}, {status:403}):Response.json({transaction:'reader'});
+  }
+  assert.equal(body.transaction,'reader');
+  if(method==='batchGet')return Response.json(body.documents.map(name=>{
+   const val=s.db.get(name.slice(prefix.length+1));
+   return val===undefined?{missing:name}:{found:doc(name,val)};
+  }));
+  if(method==='runQuery')return Response.json(s.productPaths.map(path=>({document:doc(prefix+'/'+path,s.db.get(path))})));
+  assert.equal(method,'rollback');
+  return Response.json({});
+ };
+ const clock=()=>now+60000; // Recovery also works after the execution lease has expired.
+ return {calls,args:{claimBytes,expectedClaimSha256:hashClaim(claimBytes),envelope:p.envelope,key,token,deadline:clock()+45000,clock,fetcher}};
+}
+
+test('independent Reader recovers committed apply and rollback from the original claims',async()=>{
+ const s=fixture(),apply=await s.prepare();
+ const result=await executeBackedFiscalOperation(apply);
+ const rollback=await s.prepare('rollback',result.auditSha256);
+ for(const p of [apply,rollback]){
+  if(p===rollback)await executeBackedFiscalOperation(rollback);
+  const {calls,args}=recoveryFixture(s,p),before=structuredClone(s.db);
+  const report=await reconcileReaderAttempt(args);
+  assert.equal(report.status,'COMMIT_VERIFIED');
+  assert.equal(report.operation,p.operation);
+  assert.equal(report.productionAuthorized,false);
+  assert.equal(report.productionWrites,0);
+  assert.equal(report.automaticRetryAllowed,false);
+  assert.doesNotMatch(JSON.stringify(report),/synthetic|n99Categories|approvalId/);
+  assert.deepEqual(calls,['beginTransaction','batchGet','batchGet','batchGet','runQuery','rollback']);
+  assert.deepEqual(s.db,before);
+ }
+});
+
+test('Reader preserves no-commit, conflict and indeterminate results without permitting replay',async()=>{
+ const s=fixture(),p=await s.prepare();
+ const check=async(status,options)=>{
+  const {args,calls}=recoveryFixture(s,p,options);
+  const report=await reconcileReaderAttempt(args);
+  assert.equal(report.status,status);
+  assert.equal(report.automaticRetryAllowed,false);
+  assert.ok(!calls.includes('commit'));
+ };
+ await check('NO_COMMIT_OBSERVED');
+ s.db.get(s.productPaths[0]).qoldiq++;
+ await check('CONFLICT');
+ await check('INDETERMINATE',{denied:true});
+});
+
+test('Reader rejects altered claim, wrong binding and wrong envelope before opening Firestore',async()=>{
+ const s=fixture(),p=await s.prepare(),{args,calls}=recoveryFixture(s,p);
+ await assert.rejects(reconcileReaderAttempt({...args,claimBytes:Buffer.concat([args.claimBytes,Buffer.from(' ')])}));
+ const claimBytes=Buffer.from(JSON.stringify({...JSON.parse(args.claimBytes),intentSha256:'3'.repeat(64)}));
+ await assert.rejects(reconcileReaderAttempt({...args,claimBytes,expectedClaimSha256:hashClaim(claimBytes)}));
+ await assert.rejects(reconcileReaderAttempt({...args,envelope:Buffer.alloc(64)}));
+ assert.deepEqual(calls,[]);
+});
