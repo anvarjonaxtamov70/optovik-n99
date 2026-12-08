@@ -51,6 +51,7 @@ export function createFiscalCloudWorker({fetcher = fetch, clock = Date.now} = {}
   if (h?.alg !== 'RS256' || typeof h.kid !== 'string' || !h.kid || h.kid.length > 160 || h.crit !== undefined) return null;
   const run = fiscalGitHubRun(JSON.parse(Buffer.from(payload, 'base64url')), {
    commit:env.N99_FISCAL_REVIEWED_COMMIT, audience, now:Math.floor(clock() / 1000),
+   executeActorId:env.N99_FISCAL_EXECUTE_ACTOR_ID, readbackActorId:env.N99_FISCAL_READBACK_ACTOR_ID,
   });
   if (!run) return null;
   if (clock() >= refreshAt) {

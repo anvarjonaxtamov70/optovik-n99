@@ -8,7 +8,7 @@ permissions: {}
 
 jobs:
   execute:
-    if: github.repository == 'anvarjonaxtamov70/optovik-n99' && github.event.created && startsWith(github.ref, 'refs/tags/n99-fiscal-execute-')
+    if: github.repository == 'anvarjonaxtamov70/optovik-n99' && github.event.created && github.actor == github.triggering_actor && startsWith(github.ref, 'refs/tags/n99-fiscal-execute-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: n99-fiscal-execute
@@ -27,7 +27,7 @@ jobs:
           N99_FISCAL_PROJECT_NUMBER: ${{ vars.N99_FISCAL_PROJECT_NUMBER }}
           N99_FISCAL_SNAPSHOT_KEY: ${{ secrets.N99_FISCAL_SNAPSHOT_KEY }}
   readback:
-    if: github.repository == 'anvarjonaxtamov70/optovik-n99' && github.event.created && startsWith(github.ref, 'refs/tags/n99-fiscal-readback-')
+    if: github.repository == 'anvarjonaxtamov70/optovik-n99' && github.event.created && github.actor == github.triggering_actor && startsWith(github.ref, 'refs/tags/n99-fiscal-readback-')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: n99-fiscal-readback

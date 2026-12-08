@@ -4,7 +4,7 @@ import {fiscalDigest} from './production-fiscal-import.mjs';
 import {inspectHostInput, mintFiscalCredential, verifyHostLease} from './production-fiscal-host.mjs';
 import {fiscalEvidenceNames} from './production-fiscal-packet.mjs';
 import {reconcileReaderAttempt} from './production-fiscal-reader-reconciliation.mjs';
-import {fiscalClaimLimit, fiscalPacketLimit, fiscalPrincipals, fiscalWifPolicy, hex} from './production-fiscal-cloud-policy.mjs';
+import {fiscalClaimLimit, fiscalPacketLimit, fiscalPrincipals, fiscalWifEndpoint, hex} from './production-fiscal-cloud-policy.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const ok = (value, reason = 'fiscal-cloud-refused') => {if (!value) throw Error(reason);};
@@ -73,10 +73,11 @@ export async function requestGitHubFiscalIdentity(audience, {env = process.env, 
  return data.value;
 }
 
-export function createFiscalWifCredentials({projectNumber, commit, identity, fetcher = fetch, clock = Date.now}) {
+export function createFiscalWifCredentials({projectNumber, identity, fetcher = fetch, clock = Date.now}) {
  return async function credential({role, principal, intentSha256, deadline}) {
-  const {audience, oidcAudience, serviceAccount} = fiscalWifPolicy(role, projectNumber, commit, intentSha256);
-  ok(principal === serviceAccount && deadline > clock() && deadline - clock() <= 60000, 'fiscal-wif-scope');
+  const {audience, oidcAudience, serviceAccount} = fiscalWifEndpoint(role, projectNumber);
+  ok(principal === serviceAccount && hex(intentSha256,64) && Number.isSafeInteger(deadline) &&
+     deadline > clock() && deadline - clock() <= 60000, 'fiscal-wif-scope');
   const assertion = await identity(oidcAudience);
   ok(validToken(assertion) && deadline > clock(), 'fiscal-wif-identity');
   const exchanged = await fetcher('https://sts.googleapis.com/v1/token', {

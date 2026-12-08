@@ -24,7 +24,7 @@ const fileJson = async (path, limit) => JSON.parse(await readPrivateHostFile(pat
 let key;
 try {
  const [mode, ...args] = process.argv.slice(2);
- if (mode === 'wif-plan' && args.length === 3) {
+ if (mode === 'wif-plan' && args.length === 5) {
   console.log(JSON.stringify({reader:fiscalWifPolicy('reader', ...args), writer:fiscalWifPolicy('writer', ...args)}, null, 2));
  } else if (mode === 'stage' && args.length === 7) {
   const [origin, bundlePath, leasePath, evidenceDir, envelopePath, keyPath, trustPath] = args;

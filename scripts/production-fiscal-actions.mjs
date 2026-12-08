@@ -25,7 +25,7 @@ try {
  const token = await requestGitHubFiscalIdentity(origin);
  const control = createFiscalControlClient({origin, token, intentSha256});
  const credentials = createFiscalWifCredentials({
-  projectNumber:env.N99_FISCAL_PROJECT_NUMBER, commit, identity:requestGitHubFiscalIdentity,
+  projectNumber:env.N99_FISCAL_PROJECT_NUMBER, identity:requestGitHubFiscalIdentity,
  });
  const args = {control, credentials, key, intentSha256, commit};
  if (mode === 'execute') {

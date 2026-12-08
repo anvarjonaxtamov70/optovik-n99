@@ -4,6 +4,7 @@ export const fiscalRepo = 'anvarjonaxtamov70/optovik-n99';
 export const githubIssuer = 'https://token.actions.githubusercontent.com';
 const repoId = '1445511995';
 const ownerId = '274799966';
+const [ownerName, repoName] = fiscalRepo.split('/');
 const workflow = fiscalRepo + '/.github/workflows/fiscal-operator.yml@';
 const refPattern = {
  execute: '^refs/tags/n99-fiscal-execute-[a-f0-9]{64}$',
@@ -18,14 +19,17 @@ export const fiscalPrincipals = Object.freeze({
 });
 export const fiscalPacketLimit = 42 * 1024 * 1024;
 export const fiscalClaimLimit = 256 * 1024;
-const subject = mode => `repo:${fiscalRepo}:environment:${environment[mode]}`;
+// Repositories created after 2026-07-15 include both numeric IDs in the default subject.
+const subject = mode => `repo:${ownerName}@${ownerId}/${repoName}@${repoId}:environment:${environment[mode]}`;
+const numericId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
+const separateActors = (execute, readback) => numericId(execute) && numericId(readback) && execute !== readback;
 
 export function fiscalRunScope(mode, ref) {
  if (!Object.hasOwn(refPattern, mode) || typeof ref !== 'string' || !new RegExp(refPattern[mode]).test(ref)) return null;
  return ref.slice(-64);
 }
 
-export function fiscalGitHubRun(claims, {commit, audience, now}) {
+export function fiscalGitHubRun(claims, {commit, audience, now, executeActorId, readbackActorId}) {
  if (!hex(commit, 40) || typeof audience !== 'string' || claims?.aud !== audience ||
      claims.iss !== githubIssuer || claims.repository !== fiscalRepo || claims.repository_id !== repoId ||
      claims.repository_owner_id !== ownerId || claims.event_name !== 'push' || claims.ref_type !== 'tag' ||
@@ -38,25 +42,33 @@ export function fiscalGitHubRun(claims, {commit, audience, now}) {
      claims.exp <= claims.iat || claims.exp - claims.iat > 600) return null;
 
  const mode = claims.environment === environment.execute ? 'execute' : 'readback';
+ const actorId = mode === 'execute' ? executeActorId : readbackActorId;
  const intentSha256 = fiscalRunScope(mode, claims.ref);
- if (!intentSha256 || claims.environment !== environment[mode] || claims.sub !== subject(mode)) return null;
+ if (!separateActors(executeActorId, readbackActorId) || claims.actor_id !== actorId ||
+     !intentSha256 || claims.environment !== environment[mode] || claims.sub !== subject(mode)) return null;
  return {mode, intentSha256, run:claims.run_id + '/' + claims.run_attempt};
 }
 
-export function fiscalWifPolicy(role, projectNumber, commit, intentSha256) {
+export function fiscalWifEndpoint(role, projectNumber) {
  if (!Object.hasOwn(fiscalPrincipals, role) || typeof projectNumber !== 'string' ||
-     !/^\d{6,20}$/.test(projectNumber) || !hex(commit, 40) ||
-     (role === 'writer' && !hex(intentSha256, 64))) throw Error('fiscal-wif-policy');
+     !/^\d{6,20}$/.test(projectNumber)) throw Error('fiscal-wif-project');
  const poolId = 'n99-fiscal-' + role;
  const pool = `projects/${projectNumber}/locations/global/workloadIdentityPools/${poolId}`;
  const audience = '//iam.googleapis.com/' + pool + '/providers/github';
- const oidcAudience = 'https:' + audience;
+ return {poolId, pool, providerId:'github', audience, oidcAudience:'https:' + audience, serviceAccount:fiscalPrincipals[role]};
+}
+
+export function fiscalWifPolicy(role, projectNumber, commit, intentSha256, executeActorId, readbackActorId) {
+ if (!hex(commit, 40) || (role === 'writer' && !hex(intentSha256, 64)) ||
+     !separateActors(executeActorId, readbackActorId)) throw Error('fiscal-wif-policy');
+ const {pool, ...endpoint} = fiscalWifEndpoint(role, projectNumber);
  const modes = role === 'reader' ? ['execute', 'readback'] : ['execute'];
  const modeConditions = modes.map(mode => {
+  const actorId = mode === 'execute' ? executeActorId : readbackActorId;
   const ref = role === 'writer'
    ? `assertion.ref == 'refs/tags/n99-fiscal-execute-${intentSha256}'`
    : `assertion.ref.matches('${refPattern[mode]}')`;
-  return `(assertion.environment == '${environment[mode]}' && assertion.sub == '${subject(mode)}' && ${ref})`;
+  return `(assertion.environment == '${environment[mode]}' && assertion.sub == '${subject(mode)}' && assertion.actor_id == '${actorId}' && ${ref})`;
  });
  const attributeCondition = [
   `assertion.repository_id == '${repoId}'`,
@@ -71,7 +83,7 @@ export function fiscalWifPolicy(role, projectNumber, commit, intentSha256) {
   '(' + modeConditions.join(' || ') + ')',
  ].join(' && ');
  return {
-  poolId, providerId:'github', audience, oidcAudience, serviceAccount:fiscalPrincipals[role],
+  ...endpoint,
   issuerUri:githubIssuer, attributeMapping:{'google.subject':'assertion.sub'}, attributeCondition,
   members:modes.map(mode => `principal://iam.googleapis.com/${pool}/subject/${subject(mode)}`),
  };

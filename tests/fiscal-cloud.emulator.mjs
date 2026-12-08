@@ -24,6 +24,7 @@ const workerConfig = JSON.parse(await readFile(new URL('../backend/wrangler.fisc
 const origin = 'https://fiscal-control.synthetic.test';
 const commit = 'a'.repeat(40);
 const projectNumber = '123456789012';
+const executeActorId = '100001', readbackActorId = '100002';
 const adminToken = randomBytes(32).toString('hex');
 const markerPath = 'n99Settings/dataset';
 const productPath = 'n99Categories/synthetic/products/item';
@@ -64,7 +65,9 @@ function jwt(mode, intentSha256, extras = {}) {
   iss:githubIssuer, aud:origin, repository:fiscalRepo, repository_id:'1445511995', repository_owner_id:'274799966',
   sha:commit, workflow_sha:commit, workflow_ref:`${fiscalRepo}/.github/workflows/fiscal-operator.yml@${ref}`,
   ref, ref_type:'tag', event_name:'push', runner_environment:'github-hosted', environment,
-  sub:`repo:${fiscalRepo}:environment:${environment}`, run_id:'12345', run_attempt:'1', iat:now-1, nbf:now-1, exp:now+240,
+  sub:`repo:anvarjonaxtamov70@274799966/optovik-n99@1445511995:environment:${environment}`,
+  actor_id:mode==='execute'?executeActorId:readbackActorId,
+  run_id:'12345', run_attempt:'1', iat:now-1, nbf:now-1, exp:now+240,
   ...extras,
  };
  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -119,8 +122,8 @@ const adapters = {
 function wifCredentials(mode, staged, tokens) {
  const auth = {ACTIONS_ID_TOKEN_REQUEST_URL:'https://pipelines.actions.githubusercontent.com/fixture?api-version=2.0',
   ACTIONS_ID_TOKEN_REQUEST_TOKEN:'fixture-request'};
- const policy = role => fiscalWifPolicy(role, projectNumber, commit, staged.intentSha256);
- return createFiscalWifCredentials({projectNumber, commit,
+ const policy = role => fiscalWifPolicy(role, projectNumber, commit, staged.intentSha256, executeActorId, readbackActorId);
+ return createFiscalWifCredentials({projectNumber,
   identity:audience=>requestGitHubFiscalIdentity(audience, {env:auth, fetcher:async (url, options) => {
    assert.equal(options.headers.Authorization, 'Bearer fixture-request');
    assert.equal(options.redirect, 'error');
@@ -160,6 +163,7 @@ test('serverless operator persists claims through restart and uses independent r
    compatibilityDate:workerConfig.compatibility_date, compatibilityFlags:workerConfig.compatibility_flags,
    durableObjects:{FISCAL_JOURNAL:{className:'FiscalCloudJournal', useSQLite:true}}, resourcePersistencePath:directory,
    bindings:{N99_FISCAL_CONTROL_ORIGIN:origin, N99_FISCAL_REVIEWED_COMMIT:commit,
+    N99_FISCAL_EXECUTE_ACTOR_ID:executeActorId, N99_FISCAL_READBACK_ACTOR_ID:readbackActorId,
     N99_FISCAL_CONTROL_ADMIN_TOKEN:adminToken, N99_FISCAL_CONTROL_TRUST:JSON.stringify(trust), N99_FISCAL_EXECUTION_ENABLED:enabled},
    outboundService(request) {
     assert.equal(request.url, githubIssuer + '/.well-known/jwks');
@@ -186,7 +190,8 @@ test('serverless operator persists claims through restart and uses independent r
  assert.equal((await canceledControl('lease')).status,403);
  await start();
  assert.equal((await canceledControl('lease')).status,200);
- for (const invalid of [{aud:'https://elsewhere.test'}, {repository_id:'000000'}, {workflow_sha:'0'.repeat(40)}, {event_name:'pull_request'}, {run_id:'bad'}]) {
+ for (const invalid of [{aud:'https://elsewhere.test'}, {repository_id:'000000'}, {workflow_sha:'0'.repeat(40)},
+  {event_name:'pull_request'}, {run_id:'bad'}, {actor_id:readbackActorId}, {sub:`repo:${fiscalRepo}:environment:n99-fiscal-execute`}]) {
   assert.equal((await client(canceled,jwt('execute',canceled.intentSha256,invalid))('lease')).status,403);
  }
  assert.equal((await client(canceled,jwt('execute','2'.repeat(64)))('lease')).status,403);
@@ -217,6 +222,14 @@ test('serverless operator persists claims through restart and uses independent r
  assert.equal((await canceledControl('lease')).status,409);
 
  const staged = await prepare('apply');
+ const readerPolicy=fiscalWifPolicy('reader',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId);
+ const writerPolicy=fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId);
+ assert.ok(readerPolicy.attributeCondition.includes(`assertion.actor_id == '${readbackActorId}'`));
+ assert.ok(writerPolicy.attributeCondition.includes(`assertion.actor_id == '${executeActorId}'`));
+ assert.ok(writerPolicy.attributeCondition.includes(staged.intentSha256));
+ assert.ok(writerPolicy.members[0].endsWith('repo:anvarjonaxtamov70@274799966/optovik-n99@1445511995:environment:n99-fiscal-execute'));
+ assert.ok(!writerPolicy.attributeCondition.includes('n99-fiscal-readback'));
+ assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,executeActorId));
  assert.ok(staged.bytes.length > 1024 * 1024, 'exercises multi-row SQLite packet');
  const admin = await stage(staged);
  const control = client(staged,jwt('execute',staged.intentSha256)), tokens=[];
