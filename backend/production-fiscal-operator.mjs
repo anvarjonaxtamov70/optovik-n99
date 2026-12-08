@@ -100,7 +100,7 @@ export function createFiscalOperator(runtime,{
     const writer=makeWriter({env:writerEnv(intent),token:writerToken,deadline,clock,operation,batchId:intent.batchId,productPaths:backup.products.map(p=>p.path)});
     const run=async task=>{await assertCurrent();return writer(async tx=>{
      // Also recheck lease on explicitly aborted transaction retries.
-     await assertCurrent();return task(tx);
+     await assertCurrent();const result=await task(tx);await assertCurrent();return result;
     });};
     writeAttempted=true;
     const result=await executeBackedFiscalOperation({run,operation,request,envelope,key});
