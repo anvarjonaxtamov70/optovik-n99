@@ -47,7 +47,7 @@ export function createFirestoreApi({authenticate,runner,enabled,paymeEnabled=()=
       remainingBudget(deadline,24000,clock());
       const onTiming=(name,ms)=>{if(['fs_begin','fs_read','fs_query','fs_commit','fs_rollback'].includes(name)&&Number.isFinite(ms)&&ms>=0&&timings.length<40)timings.push(name+';dur='+ms.toFixed(1));};
       const rawRun=await measure('runner',()=>runner(env,deadline,onTiming));
-      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path)||fiscalReadRoutes.has(path),...(production===true?{paymentRequired:path==='/v1/payme/status',newPayment:path==='/v1/payme/checkout'||(path==='/v1/orders'&&b.order?.tolov==='payme')}: {})}));
+      const run=(task,initialPaths)=>measure('firestore',()=>rawRun(task,initialPaths,{readOnly:readRoutes.has(path)||fiscalReadRoutes.has(path),...(production===true?{paymentRequired:path==='/v1/payme/status',newPayment:path==='/v1/payme/checkout'||(path==='/v1/orders'&&b.order?.tolov==='payme'),paymentCustomer:uid,paymentOrderId:b.id}: {})}));
       const now=clock();
       let value;
       // Storage uses (task, options), unlike the general API runner's

@@ -1,6 +1,7 @@
 // Firestore REST transaction runner for the isolated staging project only.
 // No service key, client token or credentials are stored here. Never import from the app.
 import {validateProductFiscal} from './payme-fiscal.mjs';
+import {validOrderId} from './payme-protocol.mjs';
 const STAGING_DATABASE='projects/optovik-n99-staging/databases/(default)';
 const PRODUCTION_DATABASE='projects/optovikn99/databases/(default)';
 const fail=(message,status=503)=>{throw Object.assign(new Error(message),{status});};
@@ -30,8 +31,14 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
       const [marker,...initial]=await tx.getAll([markerPath,...initialPaths]);
       if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1)fail('production-cutover-required');
       const paymentApproved=productionPaymeEnabled(env)&&productionPaymeMarkerMatches(marker,env);
-      if((options.paymentRequired===true||options.newPayment===true)&&!paymentApproved)fail('production-payme-cutover-required');
-      if(options.newPayment===true&&marker.payme.state!=='active')fail('payment-disabled',409);
+      const paymentRequest=options.paymentRequired===true||options.newPayment===true;
+      if(paymentRequest&&!paymentApproved)fail('production-payme-cutover-required');
+      const pilot=paymentApproved?marker.payme.pilot:undefined;
+      if(options.newPayment===true&&!acceptsPayment(marker.payme,clock()))fail('payment-disabled',409);
+      if(pilot&&paymentRequest){
+        if(options.paymentCustomer!==pilot.uid||options.paymentOrderId!==pilot.orderId)fail('payment-disabled',409);
+        if(options.readOnly===true&&initial[0]&&!pilotOrderMatches(initial[0],pilot))fail('order-missing',404);
+      }
       const guarded={...tx,set(path,value){
         // Explicit business allowlist. Never modify activation, admins or payment ledger.
         const mediaPath=path==='n99MediaQuota/global'||/^n99MediaQuota\/admin_[^/]+$/.test(path);
@@ -39,9 +46,13 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
         const allowed=/^n99(?:Orders|Customers|Abandoned)\/[^/]+$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path)||path==='n99Settings/shop'||path==='n99Settings/banners';
         if(!allowed)fail('production-write-forbidden',403);
         if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='naqd'&&!(value?.order?.tolov==='payme'&&paymentApproved))fail('production-payment-disabled',409);
+        if(pilot&&path.startsWith('n99Orders/')&&value?.order?.tolov==='payme'&&
+           (path!=='n99Orders/'+pilot.orderId||!pilotOrderMatches(value,pilot)))fail('payment-disabled',409);
         return tx.set(path,value);
       }};
-      return task(guarded,initialPaths.length?initial:undefined);
+      const result=await task(guarded,initialPaths.length?initial:undefined);
+      if(pilot&&options.newPayment===true&&!acceptsPayment(marker.payme,clock()))fail('payment-disabled',409);
+      return result;
     },{readOnly:options.readOnly===true});
   };
 }
@@ -107,11 +118,30 @@ export function fiscalTransactionScope({operation,batchId,productPaths}){
 // Merchant-only capability; the trusted production entrypoint supplies authentication.
 // Separate approval from the cash cutover; no client may select this runner.
 export function productionPaymeEnabled(env){
-  return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&env?.N99_PRODUCTION_PAYME==='enabled'&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
+  return env?.FIREBASE_PROJECT_ID==='optovikn99'&&env?.N99_DATASET==='production'&&env?.N99_FIRESTORE_CANDIDATE==='disabled'&&env?.N99_PRODUCTION_WRITES==='enabled'&&env?.N99_PAYME_MODE==='production'&&['enabled','pilot'].includes(env?.N99_PRODUCTION_PAYME)&&typeof env?.N99_PRODUCTION_CUTOVER_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_CUTOVER_ID)&&typeof env?.N99_PRODUCTION_SOURCE_SHA256==='string'&&/^[a-f0-9]{64}$/.test(env.N99_PRODUCTION_SOURCE_SHA256)&&typeof env?.N99_PRODUCTION_PAYME_APPROVAL_ID==='string'&&/^[a-f0-9]{32}$/.test(env.N99_PRODUCTION_PAYME_APPROVAL_ID)&&typeof env?.N99_PAYME_MERCHANT_ID==='string'&&/^[a-fA-F0-9]{24}$/.test(env.N99_PAYME_MERCHANT_ID)&&['enabled','disabled'].includes(env?.N99_PAYME_FISCAL)&&['enabled','disabled'].includes(env?.N99_PAYME_RECEIPTS);
+}
+function validPilot(pilot){
+  return pilot&&typeof pilot.uid==='string'&&pilot.uid.length>0&&pilot.uid.length<=100&&
+    validOrderId(pilot.orderId)&&Number.isSafeInteger(pilot.amountTiyin)&&pilot.amountTiyin>0&&pilot.amountTiyin%100===0&&
+    Number.isSafeInteger(pilot.opensAt)&&pilot.opensAt>0&&Number.isSafeInteger(pilot.expiresAt)&&
+    pilot.expiresAt>pilot.opensAt&&pilot.expiresAt-pilot.opensAt<=1800000;
+}
+function acceptsPayment(payme,now){
+  return payme.state==='active'||payme.state==='pilot'&&payme.pilot.opensAt<=now&&now<payme.pilot.expiresAt;
+}
+function pilotOrderMatches(entry,pilot){
+  return entry?.index?.uid===pilot.uid&&entry?.order?.tolov==='payme'&&
+    Number.isSafeInteger(entry.order.jami)&&entry.order.jami*100===pilot.amountTiyin;
+}
+function pilotTransactionMatches(transaction,pilot){
+  return transaction?.order_id===pilot.orderId&&transaction.amount===pilot.amountTiyin;
 }
 function productionPaymeMarkerMatches(marker,env){
   const p=marker?.payme;
-  return ['active','draining'].includes(p?.state)&&p.approvalId===env.N99_PRODUCTION_PAYME_APPROVAL_ID&&p.merchantId===env.N99_PAYME_MERCHANT_ID&&p.fiscal===env.N99_PAYME_FISCAL&&p.receipts===env.N99_PAYME_RECEIPTS;
+  if(!p||p.approvalId!==env.N99_PRODUCTION_PAYME_APPROVAL_ID||p.merchantId!==env.N99_PAYME_MERCHANT_ID||
+     p.fiscal!==env.N99_PAYME_FISCAL||p.receipts!==env.N99_PAYME_RECEIPTS)return false;
+  return env.N99_PRODUCTION_PAYME==='pilot'?['pilot','draining'].includes(p.state)&&validPilot(p.pilot):
+    ['active','draining'].includes(p.state)&&!Object.hasOwn(p,'pilot');
 }
 export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
   if(!productionPaymeEnabled(env))fail('production-payme-disabled');
@@ -123,20 +153,37 @@ export function productionFirestorePaymeRunner({env,token,deadline,fetcher=fetch
     return run(async tx=>{
       const marker=await tx.get(markerPath);
       if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||!Number.isSafeInteger(marker.documents)||marker.documents<1||!productionPaymeMarkerMatches(marker,env))fail('production-payme-cutover-required');
+      const pilot=marker.payme.pilot;
       const allowed=path=>typeof path==='string'&&(/^n99Orders\/[-_A-Za-z0-9]{20}$/.test(path)||/^n99PaymeTransactions\/[-_A-Za-z0-9]{1,128}$/.test(path)||/^n99Categories\/[^/]+\/products\/[^/]+$/.test(path));
       const validate=path=>{if(!allowed(path))fail('production-payme-path-forbidden',403);};
       const guarded={
-        acceptNewPayments:marker.payme.state==='active',
-        get(path){validate(path);return tx.get(path);},
-        getAll(paths){if(!Array.isArray(paths))fail('invalid-read-batch');paths.forEach(validate);return tx.getAll(paths);},
-        query(q){
+        get acceptNewPayments(){return acceptsPayment(marker.payme,clock());},
+        async get(path){
+          validate(path);
+          if(pilot&&path.startsWith('n99Orders/')&&path!=='n99Orders/'+pilot.orderId)return null;
+          const value=await tx.get(path);
+          if(pilot&&path.startsWith('n99Orders/')&&!pilotOrderMatches(value,pilot))return null;
+          if(pilot&&path.startsWith('n99PaymeTransactions/')&&!pilotTransactionMatches(value,pilot))return null;
+          return value;
+        },
+        getAll(paths){
+          if(!Array.isArray(paths))fail('invalid-read-batch');
+          paths.forEach(validate);
+          if(pilot&&paths.some(p=>!p.startsWith('n99Categories/')))fail('production-payme-path-forbidden',403);
+          return tx.getAll(paths);
+        },
+        async query(q){
           if(options.readOnly!==true||!Array.isArray(q?.from)||q.from.length!==1||q.from[0]?.collectionId!=='n99PaymeTransactions'||q.from[0].allDescendants===true)fail('production-payme-query-forbidden',403);
-          return tx.query(q);
+          const rows=await tx.query(q);
+          return pilot?rows.filter(row=>pilotTransactionMatches(row.value,pilot)):rows;
         },
         set(path,value){
           validate(path);
           if(path.startsWith('n99Orders/')&&value?.order?.tolov!=='payme')fail('production-payme-order-required',409);
           if(path.startsWith('n99PaymeTransactions/')&&value?.id!==path.split('/')[1])fail('production-payme-ledger-mismatch',409);
+          if(pilot&&path.startsWith('n99Orders/')&&(path!=='n99Orders/'+pilot.orderId||!pilotOrderMatches(value,pilot)))fail('production-payme-order-required',409);
+          if(pilot&&path.startsWith('n99PaymeTransactions/')&&
+             (!pilotTransactionMatches(value,pilot)||value.state===1&&!acceptsPayment(marker.payme,clock())))fail('production-payme-ledger-mismatch',409);
           return tx.set(path,value);
         }
       };

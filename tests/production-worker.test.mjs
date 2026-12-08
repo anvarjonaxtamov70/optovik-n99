@@ -173,6 +173,82 @@ test('cash and Payme order creation remain separate and require an approved mark
  assert.equal((await online.worker.fetch(req('/v1/payme/checkout',{id:orderId}),live)).status,200);
 });
 
+const pilotEnv={...live,N99_PRODUCTION_PAYME:'pilot'};
+const pilot={uid,orderId:id,amountTiyin:10000,opensAt:clock()-1000,expiresAt:clock()+60000};
+const pilotMarker={...paymentMarker,state:'pilot',pilot};
+const pilotOrder=(orderId=id,tolov='payme')=>({id:orderId,raqam:123456,order:{
+ mijoz:{ism:'Synthetic',telefon:'+998900000000'},yetkazish:{turi:'olib'},tolov,til:'uz',platforma:'ios',
+ items:{c:{p:{narxi:100,soni:1}}},summa:100,jami:100,soni:1,yetkazishNarxi:0,
+}});
+
+test('pilot gates real entrypoints by verified UID, fixed invoice and server-priced amount',async()=>{
+ const otherId='-AAAAAAAAAAAAAAAAAAA';
+ const productSeed={[productPath]:seed()[productPath],'n99Settings/shop':{pickupEnabled:true,courierEnabled:true,courierFee:0,freeDeliveryFrom:0}};
+ const other=mock({paymentMarker:{...pilotMarker,pilot:{...pilot,uid:'other'}},seed:productSeed});
+ assert.equal((await other.worker.fetch(req('/v1/orders',{...pilotOrder(),uid:'other'}),pilotEnv)).status,409);
+ assert.equal(other.writes.length,0);
+
+ const wrongPrice=mock({paymentMarker:{...pilotMarker,pilot:{...pilot,amountTiyin:10100}},seed:productSeed});
+ assert.equal((await wrongPrice.worker.fetch(req('/v1/orders',pilotOrder()),pilotEnv)).status,409);
+ assert.equal(wrongPrice.writes.length,0);
+
+ const m=mock({paymentMarker:pilotMarker,seed:productSeed});
+ assert.equal((await m.worker.fetch(req('/v1/orders',pilotOrder(otherId)),pilotEnv)).status,409);
+ assert.equal((await m.worker.fetch(req('/v1/orders',pilotOrder()),live)).status,503);
+ assert.equal(m.writes.length,0);
+ assert.equal((await m.worker.fetch(req('/v1/orders',pilotOrder()),pilotEnv)).status,200);
+ const writes=m.writes.length;
+ assert.equal((await m.worker.fetch(req('/v1/orders',pilotOrder()),pilotEnv)).status,200);
+ assert.equal(m.writes.length,writes);
+ assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id:otherId}),pilotEnv)).status,409);
+ const checkout=await m.worker.fetch(req('/v1/payme/checkout',{id}),pilotEnv);
+ assert.equal(checkout.status,200);
+ assert.equal((await checkout.json()).amount,pilot.amountTiyin);
+ const cash=mock({paymentMarker:pilotMarker,seed:productSeed});
+ assert.equal((await cash.worker.fetch(req('/v1/orders',pilotOrder(otherId,'naqd')),pilotEnv)).status,200);
+ assert.equal(cash.docs.get('n99Orders/'+otherId).order.tolov,'naqd');
+});
+
+test('pilot merchant confines new invoices and retains existing processing after expiry',async()=>{
+ const otherId='-AAAAAAAAAAAAAAAAAAA';
+ const m=mock({paymentMarker:pilotMarker,seed:{...seed(),['n99Orders/'+otherId]:seed()[orderPath]}});
+ const call=async(method,params,worker=m.worker)=>(await (await worker.fetch(rpc(method,params),pilotEnv)).json());
+ assert.equal((await call('CheckPerformTransaction',{...invoice,account:{order_id:otherId}})).error.code,-31050);
+ assert.equal((await call('CreateTransaction',{...invoice,amount:10100})).error.code,-31001);
+ assert.equal(m.writes.length,0);
+ assert.equal((await call('CreateTransaction',invoice)).result.state,1);
+ assert.equal(m.docs.get(productPath).qoldiq,0);
+
+ const later=createProductionWorker({fetcher:m.fetcher,clock:()=>pilot.expiresAt});
+ assert.equal((await later.fetch(req('/v1/payme/checkout',{id}),pilotEnv)).status,409);
+ assert.equal((await call('CreateTransaction',{...invoice,id:'another-transaction'},later)).error.code,-31050);
+ assert.equal((await call('CreateTransaction',invoice,later)).result.state,1);
+ assert.equal((await call('PerformTransaction',{id:invoice.id},later)).result.state,2);
+ const original=m.docs.get('n99PaymeTransactions/'+invoice.id);
+ m.docs.set('n99PaymeTransactions/foreign',{...original,id:'foreign',transaction:'foreign',order_id:otherId});
+ assert.equal((await call('CheckTransaction',{id:'foreign'},later)).error.code,-31003);
+ const statement=await call('GetStatement',{from:clock()-1,to:clock()+1},later);
+ assert.deepEqual(statement.result.transactions.map(tx=>tx.id),[invoice.id]);
+ assert.equal((await call('CancelTransaction',{id:invoice.id,reason:5},later)).result.state,-2);
+ assert.equal((await (await later.fetch(req('/v1/payme/status',{id}),pilotEnv)).json()).paymentStatus,'refunded');
+ assert.equal(m.docs.get(productPath).qoldiq,1);
+ assert.equal(m.calls.filter(x=>x.endsWith(':commit')).length,3);
+});
+
+test('pilot requires its own marker and keeps cash and scoped status available in drain',async()=>{
+ const wrong=[paymentMarker,{...pilotMarker,pilot:undefined},{...pilotMarker,pilot:{...pilot,expiresAt:pilot.opensAt+1800001}}];
+ for(const paymentMarker of wrong){
+  const m=mock({paymentMarker,seed:seed()});
+  assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id}),pilotEnv)).status,503);
+  assert.equal((await m.worker.fetch(req('/v1/account/role'),pilotEnv)).status,200);
+  assert.equal(m.writes.length,0);
+ }
+ const m=mock({paymentMarker:{...pilotMarker,state:'draining'},seed:seed()});
+ assert.equal((await m.worker.fetch(req('/v1/payme/checkout',{id}),pilotEnv)).status,409);
+ assert.equal((await m.worker.fetch(req('/v1/payme/status',{id}),pilotEnv)).status,200);
+ assert.equal(m.writes.length,0);
+});
+
 const expiryEnv={...live,N99_PRODUCTION_PAYME_EXPIRY:'enabled'};
 const expiryWorker=(m,offset=43200000)=>createProductionWorker({fetcher:m.fetcher,clock:()=>clock()+offset});
 const reserve=async m=>{
