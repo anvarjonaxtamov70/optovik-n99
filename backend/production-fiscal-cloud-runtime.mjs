@@ -37,8 +37,8 @@ function unseal(bytes, key, purpose, intentSha256) {
 
 export function sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDocuments, trust, now = Date.now()}) {
  const {intent} = bundle;
- inspectHostInput({...bundle, envelope, key}, {commit:intent.commit, trustedKeys:trust.trustedKeys, evidenceDocuments}, now);
- const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:trust.operator, now});
+ inspectHostInput({...bundle, envelope, key}, {commit:intent.commit, trustedKeys:trust.trustedKeys, evidenceDocuments, governance:trust.governance}, now);
+ const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:trust.operator, now, governance:trust.governance});
  const intentSha256 = fiscalDigest(intent);
  const evidence = Object.fromEntries(fiscalEvidenceNames.map(name => [name, evidenceDocuments[name].toString('base64')]));
  const plaintext = Buffer.from(JSON.stringify({bundle, lease, envelope:envelope.toString('base64'), evidence}));
@@ -46,7 +46,7 @@ export function sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDoc
  const bytes = seal(plaintext, key, 'packet', intentSha256);
  plaintext.fill(0);
  const {batchId, operation, commit} = intent;
- return {intentSha256, bytes, meta:{batchId, operation, commit, leaseSha256:fiscalDigest(grant), packetSha256:hash(bytes), expiresAt:grant.expiresAt}};
+ return {intentSha256, bytes, meta:{batchId, operation, commit, ...(trust.governance==='single-owner-v2'?{governance:trust.governance}:{}), leaseSha256:fiscalDigest(grant), packetSha256:hash(bytes), expiresAt:grant.expiresAt}};
 }
 
 function openCloudFiscalPacket(bytes, key, intentSha256) {
@@ -144,15 +144,16 @@ async function getPacket(control, key, intentSha256, expectedSha256) {
  return openCloudFiscalPacket(bytes, key, intentSha256);
 }
 
-export async function loadFiscalActionsOperation({control, credentials, key, intentSha256, commit, clock = Date.now}) {
+export async function loadFiscalActionsOperation({control, credentials, key, intentSha256, commit, governance='independent', clock = Date.now}) {
  const load = async () => JSON.parse(await readFiscalControlBytes(await control('lease'), 65536));
  const {meta, trust:pin} = await load();
  ok(meta.commit === commit, 'fiscal-cloud-commit');
  const {input, lease, evidenceDocuments} = await getPacket(control, key, intentSha256, meta.packetSha256);
  const {intent} = input;
- const trust = {commit, trustedKeys:pin.trustedKeys, evidenceDocuments};
+ const trust = {commit, trustedKeys:pin.trustedKeys, evidenceDocuments, governance:pin.governance};
+ ok((meta.governance??'independent')===governance&&(pin.governance??'independent')===governance,'fiscal-cloud-governance');
  inspectHostInput(input, trust, clock());
- const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:pin.operator, now:clock()});
+ const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:pin.operator, now:clock(), governance:pin.governance});
  const grantDigest = fiscalDigest(grant);
  ok(meta.batchId === intent.batchId && meta.operation === intent.operation &&
     meta.leaseSha256 === grantDigest && meta.expiresAt === grant.expiresAt, 'fiscal-cloud-lease-binding');
@@ -219,12 +220,13 @@ export function openFiscalCloudArchive({manifest, packet, claim, key}) {
  return {envelope:input.envelope, claimBytes, claimSha256};
 }
 
-export async function reconcileFiscalActionsAttempt({control, credentials, key, intentSha256, clock = Date.now, fetcher = fetch}) {
+export async function reconcileFiscalActionsAttempt({control, credentials, key, intentSha256, governance='independent', clock = Date.now, fetcher = fetch}) {
  const response = await control('original');
  const expectedClaimSha256 = response.headers.get('N99-Claim-Sha256');
  const ciphertext = await readFiscalControlBytes(response, fiscalClaimLimit);
  const claimBytes = openCloudClaim(ciphertext, expectedClaimSha256, key, intentSha256);
  const {input} = await getPacket(control, key, intentSha256);
+ ok((input.intent.governance??'independent')===governance&&(JSON.parse(claimBytes).request.authorization.governance??'independent')===governance,'fiscal-cloud-governance');
  const deadline = clock() + 45000;
  const reader = await credentials({role:'reader', principal:fiscalPrincipals.reader, intentSha256, deadline});
  ok(reader?.principal === fiscalPrincipals.reader && reader.intentSha256 === intentSha256 &&

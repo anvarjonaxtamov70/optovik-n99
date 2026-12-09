@@ -27,7 +27,9 @@ try {
  const credentials = createFiscalWifCredentials({
   projectNumber:env.N99_FISCAL_PROJECT_NUMBER, identity:requestGitHubFiscalIdentity,
  });
- const args = {control, credentials, key, intentSha256, commit};
+ const governance=env.N99_FISCAL_GOVERNANCE||'independent';
+ if(!['independent','single-owner-v2'].includes(governance))throw Error('fiscal-actions-governance');
+ const args = {control, credentials, key, intentSha256, commit, governance};
  if (mode === 'execute') {
   const {runtime, input} = await loadFiscalActionsOperation(args);
   const result = await createFiscalOperator(runtime)(input);

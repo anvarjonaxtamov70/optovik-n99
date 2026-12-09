@@ -23,6 +23,7 @@ jobs:
       - run: node scripts/production-fiscal-actions.mjs execute
         env:
           N99_FISCAL_ACTIONS_ENABLED: ${{ vars.N99_FISCAL_ACTIONS_ENABLED }}
+          N99_FISCAL_GOVERNANCE: ${{ vars.N99_FISCAL_GOVERNANCE }}
           N99_FISCAL_CONTROL_ORIGIN: ${{ vars.N99_FISCAL_CONTROL_ORIGIN }}
           N99_FISCAL_PROJECT_NUMBER: ${{ vars.N99_FISCAL_PROJECT_NUMBER }}
           N99_FISCAL_SNAPSHOT_KEY: ${{ secrets.N99_FISCAL_SNAPSHOT_KEY }}
@@ -42,6 +43,7 @@ jobs:
       - run: node scripts/production-fiscal-actions.mjs readback
         env:
           N99_FISCAL_ACTIONS_ENABLED: ${{ vars.N99_FISCAL_ACTIONS_ENABLED }}
+          N99_FISCAL_GOVERNANCE: ${{ vars.N99_FISCAL_GOVERNANCE }}
           N99_FISCAL_CONTROL_ORIGIN: ${{ vars.N99_FISCAL_CONTROL_ORIGIN }}
           N99_FISCAL_PROJECT_NUMBER: ${{ vars.N99_FISCAL_PROJECT_NUMBER }}
           N99_FISCAL_SNAPSHOT_KEY: ${{ secrets.N99_FISCAL_SNAPSHOT_KEY }}
