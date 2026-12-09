@@ -5,7 +5,9 @@ const rec=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v,keys)=>rec(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const hex=(v,n)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v);
 const text=v=>typeof v==='string'&&v.trim()===v&&v.length>0&&v.length<=160;
-const roles=['owner','accountant','securityReviewer'];
+const independentRoles=['owner','accountant','securityReviewer'];
+export const SINGLE_OWNER='single-owner-v2';
+export function fiscalApprovalRoles(intent){return intent?.version===2?['owner']:independentRoles;}
 const read=['datastore.databases.get','datastore.entities.get','datastore.entities.list'];
 const write=[...read,'datastore.entities.create','datastore.entities.update'];
 export const fiscalRequiredPermissions=Object.freeze({reader:Object.freeze([...read]),writer:Object.freeze([...write])});
@@ -18,11 +20,14 @@ function keyInfo(pem){
  return {key,fingerprint:createHash('sha256').update(key.export({type:'spki',format:'der'})).digest('hex')};
 }
 export function fiscalApprovalMessage(intent,role){
- if(!roles.includes(role))fail();
- return Buffer.from('N99-FISCAL-READINESS-V1\n'+role+'\n'+fiscalDigest(intent),'utf8');
+ if(!fiscalApprovalRoles(intent).includes(role))fail();
+ return Buffer.from((intent.version===2?'N99-FISCAL-SINGLE-OWNER-READINESS-V2':'N99-FISCAL-READINESS-V1')+'\n'+role+'\n'+fiscalDigest(intent),'utf8');
 }
-export function reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys,now}){
- if(!exact(intent,['version','project','operation','batchId','reviewSha256','backupSha256','cutoverId','sourceSha256','commit','iamSha256','evidenceSha256','issuedAt','expiresAt'])||intent.version!==1||intent.project!=='optovikn99'||!['apply','rollback'].includes(intent.operation)||!hex(intent.batchId,32)||!hex(intent.cutoverId,32)||!hex(intent.commit,40)||!['reviewSha256','backupSha256','sourceSha256','iamSha256','evidenceSha256'].every(k=>hex(intent[k],64))||!Number.isSafeInteger(now)||!Number.isSafeInteger(intent.issuedAt)||!Number.isSafeInteger(intent.expiresAt)||!exact(trustedKeys,roles)||!Array.isArray(approvals)||approvals.length>3)fail();
+export function reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys,now,governance}){
+ const single=governance===SINGLE_OWNER;
+ if(governance!==undefined&&governance!=='independent'&&!single)fail();
+ const roles=single?['owner']:independentRoles;
+ if(!exact(intent,[...(single?['governance','riskAccepted']:[]),'version','project','operation','batchId','reviewSha256','backupSha256','cutoverId','sourceSha256','commit','iamSha256','evidenceSha256','issuedAt','expiresAt'])||intent.version!==(single?2:1)||(single&&(intent.governance!==SINGLE_OWNER||intent.riskAccepted!==true))||intent.project!=='optovikn99'||!['apply','rollback'].includes(intent.operation)||!hex(intent.batchId,32)||!hex(intent.cutoverId,32)||!hex(intent.commit,40)||!['reviewSha256','backupSha256','sourceSha256','iamSha256','evidenceSha256'].every(k=>hex(intent[k],64))||!Number.isSafeInteger(now)||!Number.isSafeInteger(intent.issuedAt)||!Number.isSafeInteger(intent.expiresAt)||!exact(trustedKeys,roles)||!Array.isArray(approvals)||approvals.length>roles.length)fail();
  const blockers=[];
  if(intent.issuedAt>now||intent.expiresAt<now||intent.expiresAt<=intent.issuedAt||intent.expiresAt-intent.issuedAt>900000)blockers.push('approval-window-invalid');
  if(fiscalDigest(effectiveIam)!==intent.iamSha256||fiscalDigest(evidence)!==intent.evidenceSha256)blockers.push('evidence-digest-mismatch');
@@ -47,6 +52,6 @@ export function reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,tr
   seen.add(a.role);const p=infos.get(a.role),sig=Buffer.from(a.signature,'base64');
   if(sig.length!==64||sig.toString('base64')!==a.signature||p.identity!==a.identity||!verify(null,fiscalApprovalMessage(intent,a.role),p.key,sig))blockers.push('invalid-approval');
  }
- if(seen.size!==roles.length)blockers.push('independent-approvals-missing');
+ if(seen.size!==roles.length)blockers.push(single?'owner-approval-missing':'independent-approvals-missing');
  return {offlineEvidenceReady:blockers.length===0,blockers:[...new Set(blockers)],intentSha256:fiscalDigest(intent),productionAuthorized:false,productionWrites:0};
 }

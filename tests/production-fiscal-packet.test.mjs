@@ -86,3 +86,23 @@ test('separate owner and security lease signatures only produce offline verifica
  lease.grant.maintenanceVerified=false;
  assert.throws(()=>inspectFiscalPacketLease({...s.args,bundle,lease,operator}));
 });
+
+test('single owner is explicit, requires real evidence and separate owner lease; no independent claims',()=>{
+ const s=fixture();s.manifest.governance='single-owner-v2';s.manifest.riskAccepted=true;
+ delete s.args.trustedKeys.accountant;delete s.args.trustedKeys.securityReviewer;
+ const d=s.prepare();assert.equal(d.bundle.intent.version,2);assert.equal(d.signingMessages.length,1);
+ const {bundle,preview}=finalizeFiscalPacket({...s.args,draft:d,approvals:s.signatures(d.signingMessages)});
+ assert.equal(preview.productionAuthorized,false);assert.equal(preview.plannedChanges,5);
+ const operator=s.args.trustedKeys.owner.identity;
+ const grant={version:2,leaseId:'f'.repeat(32),intentSha256:fiscalDigest(bundle.intent),project,commit,operator,readerPrincipal:reader,writerPrincipal:writer,issuedAt:now,expiresAt:now+50000,ownerExecutionApproved:true,effectiveIamVerified:true,fullBackupVerified:true,maintenanceVerified:true,paymentNeverActivated:true};
+ const messages=fiscalLeaseSigningMessages(grant);assert.equal(messages.length,1);assert.notEqual(messages[0].messageBase64,d.signingMessages[0].messageBase64);
+ const lease={grant,approvals:s.signatures(messages)};
+ assert.equal(inspectFiscalPacketLease({...s.args,bundle,lease,operator}).productionAuthorized,false);
+ assert.throws(()=>inspectFiscalPacketLease({...s.args,bundle,lease:{grant,approvals:s.signatures(d.signingMessages)},operator}));
+ assert.throws(()=>inspectFiscalPacketLease({...s.args,bundle,lease,operator:'other'}));
+ delete s.args.evidenceDocuments.taxStatus;assert.throws(()=>s.prepare());
+});
+test('single-owner missing risk acceptance and owner-only v1 packets are rejected',()=>{
+ const s=fixture();delete s.args.trustedKeys.accountant;delete s.args.trustedKeys.securityReviewer;
+ assert.throws(()=>s.prepare());s.manifest.governance='single-owner-v2';assert.throws(()=>s.prepare());s.manifest.riskAccepted=false;assert.throws(()=>s.prepare());
+});

@@ -51,7 +51,7 @@ export function createFiscalCloudWorker({fetcher = fetch, clock = Date.now} = {}
   if (h?.alg !== 'RS256' || typeof h.kid !== 'string' || !h.kid || h.kid.length > 160 || h.crit !== undefined) return null;
   const run = fiscalGitHubRun(JSON.parse(Buffer.from(payload, 'base64url')), {
    commit:env.N99_FISCAL_REVIEWED_COMMIT, audience, now:Math.floor(clock() / 1000),
-   executeActorId:env.N99_FISCAL_EXECUTE_ACTOR_ID, readbackActorId:env.N99_FISCAL_READBACK_ACTOR_ID,
+   executeActorId:env.N99_FISCAL_EXECUTE_ACTOR_ID, readbackActorId:env.N99_FISCAL_READBACK_ACTOR_ID, governance:env.N99_FISCAL_GOVERNANCE,
   });
   if (!run) return null;
   if (clock() >= refreshAt) {
@@ -118,12 +118,13 @@ export class FiscalCloudJournal {
    const packet = one('SELECT meta, revoked FROM packets WHERE intent = ?', intent);
    if (!packet) return null;
    const meta = JSON.parse(packet.meta);
+   if((meta.governance??'independent')!==(this.env.N99_FISCAL_GOVERNANCE??'independent'))return null;
    return {meta, active:packet.revoked === 0 && meta.expiresAt > Date.now() && meta.commit === this.env.N99_FISCAL_REVIEWED_COMMIT};
   };
   try {
    if (action === 'stage') {
     const meta = JSON.parse(request.headers.get('N99-Fiscal-Meta'));
-    if (!hex(meta?.batchId, 32) || !['apply','rollback'].includes(meta.operation) ||
+    if ((meta?.governance??'independent')!==(this.env.N99_FISCAL_GOVERNANCE??'independent')||!['independent','single-owner-v2'].includes(meta?.governance??'independent')||!hex(meta?.batchId, 32) || !['apply','rollback'].includes(meta.operation) ||
         !hex(meta.commit, 40) || meta.commit !== this.env.N99_FISCAL_REVIEWED_COMMIT ||
         !hex(meta.leaseSha256, 64) || !hex(meta.packetSha256, 64) ||
         !Number.isSafeInteger(meta.expiresAt) || meta.expiresAt <= Date.now() || meta.expiresAt > Date.now() + 900000) return reply(400);
@@ -133,7 +134,7 @@ export class FiscalCloudJournal {
     const staged = this.storage.transactionSync(() => {
      if (one('SELECT 1 FROM packets WHERE intent = ?', intent)) return false;
      this.sql.exec('INSERT INTO packets (intent, meta) VALUES (?, ?)', intent,
-      JSON.stringify({batchId, operation, commit, leaseSha256, packetSha256, expiresAt, bytes:bytes.length}));
+      JSON.stringify({batchId, operation, commit, leaseSha256, packetSha256, expiresAt, bytes:bytes.length,...(meta.governance?{governance:meta.governance}:{})}));
      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
       const part = bytes.subarray(offset, offset + chunkSize);
       this.sql.exec('INSERT INTO packet_chunks VALUES (?, ?, ?)', intent, offset / chunkSize, part.buffer.slice(part.byteOffset, part.byteOffset + part.length));
@@ -151,7 +152,9 @@ export class FiscalCloudJournal {
    }
    if (action === 'lease') {
     if (!packet.active) return reply(409);
-    return reply(200, {meta, trust:JSON.parse(this.env.N99_FISCAL_CONTROL_TRUST)});
+    const trust=JSON.parse(this.env.N99_FISCAL_CONTROL_TRUST);
+    if((trust.governance??'independent')!==(this.env.N99_FISCAL_GOVERNANCE??'independent'))return reply(403);
+    return reply(200, {meta, trust});
    }
    if (action === 'packet') {
     if (actor === 'execute' && !packet.active) return reply(409);

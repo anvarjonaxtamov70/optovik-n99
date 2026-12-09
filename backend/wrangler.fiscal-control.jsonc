@@ -11,6 +11,7 @@
     "N99_FISCAL_REVIEWED_COMMIT": "",
     "N99_FISCAL_EXECUTE_ACTOR_ID": "",
     "N99_FISCAL_READBACK_ACTOR_ID": "",
+    "N99_FISCAL_GOVERNANCE": "independent",
     "N99_FISCAL_EXECUTION_ENABLED": "disabled"
   },
   "durable_objects": {

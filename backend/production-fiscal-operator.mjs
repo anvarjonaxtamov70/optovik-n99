@@ -2,7 +2,7 @@
 // The runtime is an independently installed trusted control plane, NOT request data.
 // No default runtime, credential acquisition, IAM grants or live CLI are provided.
 import {createHash} from 'node:crypto';
-import {reviewFiscalReadiness} from './production-fiscal-readiness-gate.mjs';
+import {reviewFiscalReadiness,SINGLE_OWNER} from './production-fiscal-readiness-gate.mjs';
 import {fiscalDigest} from './production-fiscal-import.mjs';
 import {openFiscalSnapshot,executeBackedFiscalOperation,verifyFiscalReadback,reconcileFiscalOutcome} from './production-fiscal-backup.mjs';
 import {productionFirestoreReadOnlyRunner,productionFirestoreFiscalRunner} from './firestore-rest.mjs';
@@ -46,7 +46,7 @@ export function createFiscalOperator(runtime,{
    // loadTrust obtains independently pinned public keys and actual evidence bytes.
    const trust=await runtime.loadTrust(digest);
    ok(trust?.commit===intent.commit,'fiscal-source-commit-mismatch');
-   const gate=reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys:trust.trustedKeys,now:clock()});
+   const gate=reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys:trust.trustedKeys,now:clock(),governance:trust.governance});
    ok(gate.offlineEvidenceReady&&gate.intentSha256===digest,'fiscal-evidence-blocked');
    for(const [name,sha] of Object.entries(evidence)){
     const bytes=trust.evidenceDocuments?.[name];
@@ -58,9 +58,10 @@ export function createFiscalOperator(runtime,{
    const backup=openFiscalSnapshot(envelope,key,intent.backupSha256);
    ok(backup.batchId===intent.batchId&&backup.marker.cutoverId===intent.cutoverId&&backup.marker.sourceSha256===intent.sourceSha256,'fiscal-backup-binding');
    const grant=copy(await runtime.authorize({intent:copy(intent),intentSha256:digest}));
-   const reviewer=trust.trustedKeys.securityReviewer.identity;
+   const single=trust.governance===SINGLE_OWNER;
+   const reviewer=single?null:trust.trustedKeys.securityReviewer.identity;
    ok(grant?.intentSha256===digest&&grant.project===intent.project&&grant.commit===intent.commit&&
-    identity(grant.operator)&&grant.operator!==reviewer&&grant.readerPrincipal===effectiveIam.reader.principal&&
+    identity(grant.operator)&&(single?grant.version===2&&grant.operator===trust.trustedKeys.owner.identity:grant.version!==2&&grant.operator!==reviewer)&&grant.readerPrincipal===effectiveIam.reader.principal&&
     grant.writerPrincipal===effectiveIam.writer.principal&&grant.ownerExecutionApproved===true&&
     grant.effectiveIamVerified===true&&grant.fullBackupVerified===true&&grant.maintenanceVerified===true&&
     grant.paymentNeverActivated===true&&Number.isSafeInteger(grant.expiresAt)&&grant.expiresAt<=intent.expiresAt&&
@@ -70,7 +71,7 @@ export function createFiscalOperator(runtime,{
    const request={batchId:intent.batchId,now,authorization:{
     operation,batchId:intent.batchId,subjectSha256:intent.reviewSha256,cutoverId:intent.cutoverId,
     sourceSha256:intent.sourceSha256,backupSha256:intent.backupSha256,approvalId:digest.slice(0,32),
-    operator:grant.operator,reviewer,expiresAt:grant.expiresAt,maintenanceVerified:true,paymentNeverActivated:true
+    operator:grant.operator,reviewer,...(single?{governance:SINGLE_OWNER}:{}),expiresAt:grant.expiresAt,maintenanceVerified:true,paymentNeverActivated:true
    },...(operation==='apply'?{review}:{auditSha256})};
    const credential=async(role,principal)=>{
     const c=await runtime.credential({role,principal,intentSha256:digest,deadline});
@@ -97,7 +98,7 @@ export function createFiscalOperator(runtime,{
     const writerToken=await credential('writer',grant.writerPrincipal);
     ok(writerToken!==readerToken,'fiscal-credential-not-independent');
     await assertCurrent();
-    const writer=makeWriter({env:writerEnv(intent),token:writerToken,deadline,clock,operation,batchId:intent.batchId,productPaths:backup.products.map(p=>p.path)});
+    const writer=makeWriter({env:writerEnv(intent),token:writerToken,deadline,clock,operation,batchId:intent.batchId,productPaths:backup.products.map(p=>p.path),governance:trust.governance});
     const run=async task=>{await assertCurrent();return writer(async tx=>{
      // Also recheck lease on explicitly aborted transaction retries.
      await assertCurrent();const result=await task(tx);await assertCurrent();return result;

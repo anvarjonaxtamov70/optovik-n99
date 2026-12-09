@@ -24,7 +24,9 @@ const workerConfig = JSON.parse(await readFile(new URL('../backend/wrangler.fisc
 const origin = 'https://fiscal-control.synthetic.test';
 const commit = 'a'.repeat(40);
 const projectNumber = '123456789012';
-const executeActorId = '100001', readbackActorId = '100002';
+const single=process.env.N99_TEST_GOVERNANCE==='single-owner-v2';
+const governance=single?'single-owner-v2':'independent';
+const executeActorId=single?'274799966':'100001', readbackActorId=single?executeActorId:'100002';
 const adminToken = randomBytes(32).toString('hex');
 const markerPath = 'n99Settings/dataset';
 const productPath = 'n99Categories/synthetic/products/item';
@@ -45,8 +47,8 @@ const readLocal = task => runLocal(task, {readOnly:true});
 
 const {privateKey:githubKey, publicKey:githubPublic} = generateKeyPairSync('rsa', {modulusLength:2048});
 const jwk = {...githubPublic.export({format:'jwk'}), alg:'RS256', kid:'fixture'};
-const roleKeys = Object.fromEntries(['owner','accountant','securityReviewer'].map(role => [role, generateKeyPairSync('ed25519')]));
-const trust = {operator:'synthetic-operator', trustedKeys:Object.fromEntries(Object.entries(roleKeys).map(([role, pair]) => [role, {
+const roleKeys = Object.fromEntries((single?['owner']:['owner','accountant','securityReviewer']).map(role => [role, generateKeyPairSync('ed25519')]));
+const trust = {operator:single?'synthetic-owner':'synthetic-operator',...(single?{governance}:{}), trustedKeys:Object.fromEntries(Object.entries(roleKeys).map(([role, pair]) => [role, {
  identity:'synthetic-' + role, publicKeyPem:pair.publicKey.export({format:'pem', type:'spki'}),
  fingerprint:createHash('sha256').update(pair.publicKey.export({format:'der', type:'spki'})).digest('hex'),
 }]))};
@@ -78,7 +80,7 @@ function jwt(mode, intentSha256, extras = {}) {
 async function prepare(operation, batchId = batch, auditSha256) {
  const now = Date.now(), key = randomBytes(32);
  const {envelope} = sealFiscalSnapshot(await captureFiscalSnapshot(readLocal, batchId), key);
- const manifest = {operation, commit, expiresAt:now+300000, ...(operation==='apply'?{review}:{auditSha256}),
+ const manifest = {operation, commit,...(single?{governance,riskAccepted:true}:{}), expiresAt:now+300000, ...(operation==='apply'?{review}:{auditSha256}),
   effectiveIam:{project:'optovikn99', reviewedAt:now, effectivePolicyRef:'synthetic-only', inheritedAndDenyReviewed:true,
    impersonationReviewed:true, credentialLifetimeReviewed:true,
    reader:{principal:fiscalPrincipals.reader, effectivePermissions:fiscalRequiredPermissions.reader},
@@ -87,7 +89,7 @@ async function prepare(operation, batchId = batch, auditSha256) {
  const fields = {envelope, key, evidenceDocuments, trustedKeys:trust.trustedKeys, now};
  const draft = prepareFiscalPacket({manifest, ...fields});
  const {bundle} = finalizeFiscalPacket({draft, approvals:approvals(draft.signingMessages), ...fields});
- const grant = {version:1, leaseId:randomBytes(16).toString('hex'), intentSha256:fiscalDigest(bundle.intent),
+ const grant = {version:single?2:1, leaseId:randomBytes(16).toString('hex'), intentSha256:fiscalDigest(bundle.intent),
   project:'optovikn99', commit, operator:trust.operator, readerPrincipal:fiscalPrincipals.reader,
   writerPrincipal:fiscalPrincipals.writer, issuedAt:now, expiresAt:now+240000,
   ownerExecutionApproved:true, effectiveIamVerified:true, fullBackupVerified:true, maintenanceVerified:true, paymentNeverActivated:true,
@@ -122,7 +124,7 @@ const adapters = {
 function wifCredentials(mode, staged, tokens) {
  const auth = {ACTIONS_ID_TOKEN_REQUEST_URL:'https://pipelines.actions.githubusercontent.com/fixture?api-version=2.0',
   ACTIONS_ID_TOKEN_REQUEST_TOKEN:'fixture-request'};
- const policy = role => fiscalWifPolicy(role, projectNumber, commit, staged.intentSha256, executeActorId, readbackActorId);
+ const policy = role => fiscalWifPolicy(role, projectNumber, commit, staged.intentSha256, executeActorId, readbackActorId, governance);
  return createFiscalWifCredentials({projectNumber,
   identity:audience=>requestGitHubFiscalIdentity(audience, {env:auth, fetcher:async (url, options) => {
    assert.equal(options.headers.Authorization, 'Bearer fixture-request');
@@ -164,7 +166,7 @@ test('serverless operator persists claims through restart and uses independent r
    durableObjects:{FISCAL_JOURNAL:{className:'FiscalCloudJournal', useSQLite:true}}, resourcePersistencePath:directory,
    bindings:{N99_FISCAL_CONTROL_ORIGIN:origin, N99_FISCAL_REVIEWED_COMMIT:commit,
     N99_FISCAL_EXECUTE_ACTOR_ID:executeActorId, N99_FISCAL_READBACK_ACTOR_ID:readbackActorId,
-    N99_FISCAL_CONTROL_ADMIN_TOKEN:adminToken, N99_FISCAL_CONTROL_TRUST:JSON.stringify(trust), N99_FISCAL_EXECUTION_ENABLED:enabled},
+    N99_FISCAL_CONTROL_ADMIN_TOKEN:adminToken, N99_FISCAL_CONTROL_TRUST:JSON.stringify(trust), N99_FISCAL_GOVERNANCE:governance, N99_FISCAL_EXECUTION_ENABLED:enabled},
    outboundService(request) {
     assert.equal(request.url, githubIssuer + '/.well-known/jwks');
     return Response.json({keys:[jwk]});
@@ -180,8 +182,8 @@ test('serverless operator persists claims through restart and uses independent r
   assert.equal((await admin('stage', {method:'POST', body:staged.bytes, headers:{'N99-Fiscal-Meta':JSON.stringify(staged.meta)}})).status, 201);
   return admin;
  };
- const execute = (staged, controls, credentials) => loadFiscalActionsOperation({...staged, commit, control:controls, credentials});
- const readback = (staged, control, credentials) => reconcileFiscalActionsAttempt({...staged, control, credentials, fetcher:firestoreFetch});
+ const execute = (staged, controls, credentials) => loadFiscalActionsOperation({...staged, commit, governance, control:controls, credentials});
+ const readback = (staged, control, credentials) => reconcileFiscalActionsAttempt({...staged, governance, control, credentials, fetcher:firestoreFetch});
 
  await start('disabled');
  const canceled = await prepare('apply', '1'.repeat(32));
@@ -191,7 +193,7 @@ test('serverless operator persists claims through restart and uses independent r
  await start();
  assert.equal((await canceledControl('lease')).status,200);
  for (const invalid of [{aud:'https://elsewhere.test'}, {repository_id:'000000'}, {workflow_sha:'0'.repeat(40)},
-  {event_name:'pull_request'}, {run_id:'bad'}, {actor_id:readbackActorId}, {sub:`repo:${fiscalRepo}:environment:n99-fiscal-execute`}]) {
+  {event_name:'pull_request'}, {run_id:'bad'}, {actor_id:single?'999999':readbackActorId}, {sub:`repo:${fiscalRepo}:environment:n99-fiscal-execute`}]) {
   assert.equal((await client(canceled,jwt('execute',canceled.intentSha256,invalid))('lease')).status,403);
  }
  assert.equal((await client(canceled,jwt('execute','2'.repeat(64)))('lease')).status,403);
@@ -222,14 +224,15 @@ test('serverless operator persists claims through restart and uses independent r
  assert.equal((await canceledControl('lease')).status,409);
 
  const staged = await prepare('apply');
- const readerPolicy=fiscalWifPolicy('reader',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId);
- const writerPolicy=fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId);
+ const readerPolicy=fiscalWifPolicy('reader',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
+ const writerPolicy=fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
  assert.ok(readerPolicy.attributeCondition.includes(`assertion.actor_id == '${readbackActorId}'`));
  assert.ok(writerPolicy.attributeCondition.includes(`assertion.actor_id == '${executeActorId}'`));
  assert.ok(writerPolicy.attributeCondition.includes(staged.intentSha256));
  assert.ok(writerPolicy.members[0].endsWith('repo:anvarjonaxtamov70@274799966/optovik-n99@1445511995:environment:n99-fiscal-execute'));
  assert.ok(!writerPolicy.attributeCondition.includes('n99-fiscal-readback'));
  assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,executeActorId));
+ assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,'100001','100001','single-owner-v2'));
  assert.ok(staged.bytes.length > 1024 * 1024, 'exercises multi-row SQLite packet');
  const admin = await stage(staged);
  const control = client(staged,jwt('execute',staged.intentSha256)), tokens=[];

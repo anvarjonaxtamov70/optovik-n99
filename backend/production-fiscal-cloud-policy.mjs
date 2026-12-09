@@ -22,14 +22,14 @@ export const fiscalClaimLimit = 256 * 1024;
 // Repositories created after 2026-07-15 include both numeric IDs in the default subject.
 const subject = mode => `repo:${ownerName}@${ownerId}/${repoName}@${repoId}:environment:${environment[mode]}`;
 const numericId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value);
-const separateActors = (execute, readback) => numericId(execute) && numericId(readback) && execute !== readback;
+const actorsAllowed = (execute, readback, governance) => numericId(execute) && numericId(readback) && (governance==='single-owner-v2'?execute===ownerId&&readback===ownerId:(governance===undefined||governance==='independent')&&execute!==readback);
 
 export function fiscalRunScope(mode, ref) {
  if (!Object.hasOwn(refPattern, mode) || typeof ref !== 'string' || !new RegExp(refPattern[mode]).test(ref)) return null;
  return ref.slice(-64);
 }
 
-export function fiscalGitHubRun(claims, {commit, audience, now, executeActorId, readbackActorId}) {
+export function fiscalGitHubRun(claims, {commit, audience, now, executeActorId, readbackActorId, governance}) {
  if (!hex(commit, 40) || typeof audience !== 'string' || claims?.aud !== audience ||
      claims.iss !== githubIssuer || claims.repository !== fiscalRepo || claims.repository_id !== repoId ||
      claims.repository_owner_id !== ownerId || claims.event_name !== 'push' || claims.ref_type !== 'tag' ||
@@ -44,7 +44,7 @@ export function fiscalGitHubRun(claims, {commit, audience, now, executeActorId, 
  const mode = claims.environment === environment.execute ? 'execute' : 'readback';
  const actorId = mode === 'execute' ? executeActorId : readbackActorId;
  const intentSha256 = fiscalRunScope(mode, claims.ref);
- if (!separateActors(executeActorId, readbackActorId) || claims.actor_id !== actorId ||
+ if (!actorsAllowed(executeActorId, readbackActorId, governance) || claims.actor_id !== actorId ||
      !intentSha256 || claims.environment !== environment[mode] || claims.sub !== subject(mode)) return null;
  return {mode, intentSha256, run:claims.run_id + '/' + claims.run_attempt};
 }
@@ -58,9 +58,9 @@ export function fiscalWifEndpoint(role, projectNumber) {
  return {poolId, pool, providerId:'github', audience, oidcAudience:'https:' + audience, serviceAccount:fiscalPrincipals[role]};
 }
 
-export function fiscalWifPolicy(role, projectNumber, commit, intentSha256, executeActorId, readbackActorId) {
+export function fiscalWifPolicy(role, projectNumber, commit, intentSha256, executeActorId, readbackActorId, governance) {
  if (!hex(commit, 40) || (role === 'writer' && !hex(intentSha256, 64)) ||
-     !separateActors(executeActorId, readbackActorId)) throw Error('fiscal-wif-policy');
+     !actorsAllowed(executeActorId, readbackActorId, governance)) throw Error('fiscal-wif-policy');
  const {pool, ...endpoint} = fiscalWifEndpoint(role, projectNumber);
  const modes = role === 'reader' ? ['execute', 'readback'] : ['execute'];
  const modeConditions = modes.map(mode => {

@@ -23,7 +23,8 @@ const query={from:[{collectionId:'products',allDescendants:true}],where:{fieldFi
 // This is an injected trusted operator context contract, NOT authentication.
 // Future wiring must independently verify backup, approval and maintenance lock.
 function guardAuth(a,operation,batch,subject,now){
- ok(exact(a,['operation','batchId','subjectSha256','cutoverId','sourceSha256','backupSha256','approvalId','operator','reviewer','expiresAt','maintenanceVerified','paymentNeverActivated'])&&a.operation===operation&&a.batchId===batch&&id(batch)&&sha(subject)&&a.subjectSha256===subject&&id(a.cutoverId)&&sha(a.sourceSha256)&&sha(a.backupSha256)&&id(a.approvalId)&&str(a.operator)&&str(a.reviewer)&&a.operator!==a.reviewer&&time(now)&&time(a.expiresAt)&&a.expiresAt>=now&&a.expiresAt-now<=900000&&a.maintenanceVerified===true&&a.paymentNeverActivated===true,'fiscal-authorization-required');
+ const single=a?.governance==='single-owner-v2';
+ ok(exact(a,[...(single?['governance']:[]),'operation','batchId','subjectSha256','cutoverId','sourceSha256','backupSha256','approvalId','operator','reviewer','expiresAt','maintenanceVerified','paymentNeverActivated'])&&a.operation===operation&&a.batchId===batch&&id(batch)&&sha(subject)&&a.subjectSha256===subject&&id(a.cutoverId)&&sha(a.sourceSha256)&&sha(a.backupSha256)&&id(a.approvalId)&&str(a.operator)&&(single?a.reviewer===null:str(a.reviewer)&&a.operator!==a.reviewer)&&time(now)&&time(a.expiresAt)&&a.expiresAt>=now&&a.expiresAt-now<=900000&&a.maintenanceVerified===true&&a.paymentNeverActivated===true,'fiscal-authorization-required');
 }
 async function guardDataset(tx,a){
  const m=await tx.get(paths.dataset);
@@ -45,7 +46,7 @@ export async function applyFiscalImport(run,{batchId,review,authorization:a,now}
   const existing=await tx.get(auditPath(batchId)), rollback=await tx.get(rollbackPath(batchId));
   ok(rollback===null,'fiscal-batch-rolled-back');
   if(existing!==null){
-   ok(existing.batchId===batchId&&existing.reviewSha256===digest&&existing.approvalId===a.approvalId&&existing.operator===a.operator&&existing.reviewer===a.reviewer&&existing.backupSha256===a.backupSha256&&existing.cutoverId===a.cutoverId&&Array.isArray(existing.changes)&&existing.changes.length<=20,'fiscal-batch-conflict');
+   ok(existing.version===(a.governance?2:1)&&existing.governance===a.governance&&existing.batchId===batchId&&existing.reviewSha256===digest&&existing.approvalId===a.approvalId&&existing.operator===a.operator&&existing.reviewer===a.reviewer&&existing.backupSha256===a.backupSha256&&existing.cutoverId===a.cutoverId&&Array.isArray(existing.changes)&&existing.changes.length<=20,'fiscal-batch-conflict');
    return {applied:existing.changes.length,auditSha256:fiscalDigest(existing),replayed:true};
   }
   const rows=await tx.query(query);
@@ -61,7 +62,7 @@ export async function applyFiscalImport(run,{batchId,review,authorization:a,now}
    const after={...before,fiscal:p.patch.fiscal,revision:before.revision+1,updatedAt:now};
    return {path,after,change:{cat:p.cat,id:p.id,previousFiscal:before.fiscal===null?'null':'absent',beforeRevision:before.revision,afterRevision:after.revision,afterSha256:fiscalDigest(after),fiscal:after.fiscal}};
   });
-  const record={version:1,batchId,reviewSha256:digest,cutoverId:a.cutoverId,backupSha256:a.backupSha256,approvalId:a.approvalId,operator:a.operator,reviewer:a.reviewer,accountantApprovalRef:review.accountantApprovalRef,catalogSourceRef:review.catalogSourceRef,at:now,changes:writes.map(w=>w.change)};
+  const record={version:a.governance?2:1,...(a.governance?{governance:a.governance}:{}),batchId,reviewSha256:digest,cutoverId:a.cutoverId,backupSha256:a.backupSha256,approvalId:a.approvalId,operator:a.operator,reviewer:a.reviewer,accountantApprovalRef:review.accountantApprovalRef,catalogSourceRef:review.catalogSourceRef,at:now,changes:writes.map(w=>w.change)};
   for(const w of writes)tx.set(w.path,w.after);
   tx.set(auditPath(batchId),record);
   return {applied:writes.length,auditSha256:fiscalDigest(record),replayed:false};
@@ -72,9 +73,9 @@ export async function rollbackFiscalImport(run,{batchId,auditSha256,authorizatio
  return run(async tx=>{
   await guardDataset(tx,a);
   const record=await tx.get(auditPath(batchId)), prior=await tx.get(rollbackPath(batchId));
-  ok(rec(record)&&record.version===1&&record.batchId===batchId&&record.cutoverId===a.cutoverId&&fiscalDigest(record)===auditSha256&&time(record.at)&&now>=record.at&&id(record.approvalId)&&a.approvalId!==record.approvalId&&Array.isArray(record.changes)&&record.changes.length<=20,'fiscal-rollback-audit-conflict');
+  ok(rec(record)&&record.version===(a.governance?2:1)&&record.governance===a.governance&&record.batchId===batchId&&record.cutoverId===a.cutoverId&&fiscalDigest(record)===auditSha256&&time(record.at)&&now>=record.at&&id(record.approvalId)&&a.approvalId!==record.approvalId&&Array.isArray(record.changes)&&record.changes.length<=20,'fiscal-rollback-audit-conflict');
   if(prior!==null){
-   ok(prior.auditSha256===auditSha256&&prior.approvalId===a.approvalId&&prior.operator===a.operator&&prior.reviewer===a.reviewer&&prior.backupSha256===a.backupSha256&&prior.count===record.changes.length,'fiscal-rollback-conflict');
+   ok(prior.version===(a.governance?2:1)&&prior.governance===a.governance&&prior.auditSha256===auditSha256&&prior.approvalId===a.approvalId&&prior.operator===a.operator&&prior.reviewer===a.reviewer&&prior.backupSha256===a.backupSha256&&prior.count===record.changes.length,'fiscal-rollback-conflict');
    return {rolledBack:prior.count,replayed:true};
   }
   const seen=new Set(),writes=[];
@@ -89,7 +90,7 @@ export async function rollbackFiscalImport(run,{batchId,auditSha256,authorizatio
    writes.push({path,next});
   }
   for(const w of writes)tx.set(w.path,w.next);
-  tx.set(rollbackPath(batchId),{version:1,batchId,auditSha256,approvalId:a.approvalId,operator:a.operator,reviewer:a.reviewer,backupSha256:a.backupSha256,at:now,count:writes.length});
+  tx.set(rollbackPath(batchId),{version:a.governance?2:1,...(a.governance?{governance:a.governance}:{}),batchId,auditSha256,approvalId:a.approvalId,operator:a.operator,reviewer:a.reviewer,backupSha256:a.backupSha256,at:now,count:writes.length});
   return {rolledBack:writes.length,replayed:false};
  });
 }

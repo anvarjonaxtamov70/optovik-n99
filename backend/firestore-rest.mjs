@@ -58,10 +58,10 @@ export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fe
 }
 // Dormant operator-only capability. Never called from a Worker or client route.
 // A separate trusted operator must verify authorization, backup and maintenance.
-export function productionFirestoreFiscalRunner({env,token,deadline,fetcher=fetch,clock=Date.now,operation,batchId,productPaths}){
+export function productionFirestoreFiscalRunner({env,token,deadline,fetcher=fetch,clock=Date.now,operation,batchId,productPaths,governance}){
   const release=env?.N99_PRODUCTION_CUTOVER_ID,source=env?.N99_PRODUCTION_SOURCE_SHA256;
   if(env?.FIREBASE_PROJECT_ID!=='optovikn99'||env?.N99_DATASET!=='production'||env?.N99_FIRESTORE_CANDIDATE!=='disabled'||env?.N99_PRODUCTION_FISCAL_IMPORT!=='enabled'||env?.N99_PAYME_MODE!=='disabled'||env?.N99_PRODUCTION_PAYME!=='disabled'||env?.N99_PAYME_FISCAL!=='disabled'||env?.N99_PAYME_RECEIPTS!=='disabled'||env?.N99_PRODUCTION_PAYME_EXPIRY!=='disabled'||env?.N99_PRODUCTION_PAYME_AUTH_PROBE!=='disabled'||!/^[a-f0-9]{32}$/.test(release??'')||!/^[a-f0-9]{64}$/.test(source??''))fail('production-fiscal-disabled',403);
-  const scope=fiscalTransactionScope({operation,batchId,productPaths});
+  const scope=fiscalTransactionScope({operation,batchId,productPaths,governance});
   const run=makeRunner({token,deadline,fetcher,clock,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   return task=>run(async tx=>{
     const marker=await tx.get('n99Settings/dataset');
@@ -78,7 +78,9 @@ function sameJson(a,b){
 }
 // Capability-level enforcement independent of the transaction core. A task cannot
 // write stock, price, identities, dataset markers, orders or payment ledgers.
-export function fiscalTransactionScope({operation,batchId,productPaths}){
+export function fiscalTransactionScope({operation,batchId,productPaths,governance}){
+  const single=governance==='single-owner-v2';
+  if(governance!==undefined&&governance!=='independent'&&!single)fail('invalid-fiscal-governance',403);
   if(!['apply','rollback'].includes(operation)||typeof batchId!=='string'||!/^[a-f0-9]{32}$/.test(batchId)||!Array.isArray(productPaths)||productPaths.length<1||productPaths.length>20||new Set(productPaths).size!==productPaths.length||productPaths.some(p=>typeof p!=='string'||!/^n99Categories\/[^/]+\/products\/[^/]+$/.test(p)))fail('invalid-fiscal-scope',403);
   productPaths.forEach(documentPath);
   const products=new Set(productPaths),markerPath='n99Settings/dataset',audit='n99FiscalImports/'+batchId,rollback='n99FiscalRollbacks/'+batchId,allowed=new Set([...products,markerPath,audit,rollback]),record=operation==='apply'?audit:rollback;
@@ -98,7 +100,7 @@ export function fiscalTransactionScope({operation,batchId,productPaths}){
         if(staged.has(p)||!before.has(p))fail('fiscal-write-without-read',403);
         const old=before.get(p);
         if(p===record){
-          if(old!==null||v?.batchId!==batchId||v?.version!==1)fail('fiscal-audit-write-forbidden',403);
+          if(old!==null||v?.batchId!==batchId||!(single?v?.version===2&&v.governance==='single-owner-v2'&&v.reviewer===null:v?.version===1&&!Object.hasOwn(v,'governance')))fail('fiscal-audit-write-forbidden',403);
         }else if(products.has(p)){
           if(!old||(old.archived!==false&&Object.hasOwn(old,'archived'))||!Number.isSafeInteger(old.revision)||v?.revision!==old.revision+1||!Number.isSafeInteger(v.updatedAt)||v.updatedAt<1||v.updatedAt<(old.updatedAt??0))fail('fiscal-product-write-forbidden',403);
           const strip=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!['fiscal','revision','updatedAt'].includes(k)));

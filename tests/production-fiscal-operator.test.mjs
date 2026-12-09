@@ -14,7 +14,9 @@ const names=['iamEffectiveAccess','catalogClassification','taxStatus','providerF
 // Candidate values only, not actual classification/approval evidence.
 const fiscal={mxik:'08512001010000000',packageCode:'1350743',units:1350743,vatPercent:0};
 const hash=b=>createHash('sha256').update(b).digest('hex');
-async function fixture(){
+async function fixture(single=false){
+ const roles=single?['owner']:['owner','accountant','securityReviewer'];
+ const governance=single?'single-owner-v2':undefined;
  const paths=Array.from({length:5},(_,i)=>'n99Categories/synthetic/products/item-'+i);
  const initial=paths.map((_,i)=>({nomi:'Synthetic headlight '+i,artikul:'SYN-'+i,birlik:'dona',...(i%2?{archived:false}:{}),revision:1,narxi:100+i,qoldiq:6,updatedAt:now-10}));
  const db=new Map([[markerPath,{kind:'production',version:1,state:'active',authority:'firestore',legacyWritesFrozen:true,cutoverId,sourceSha256,documents:5}],...paths.map((p,i)=>[p,initial[i]])]);
@@ -36,13 +38,13 @@ async function fixture(){
  const effectiveIam={project:'optovikn99',reader:{principal:'synthetic-read@optovikn99.iam.gserviceaccount.com',effectivePermissions:[...fiscalRequiredPermissions.reader]},writer:{principal:'synthetic-write@optovikn99.iam.gserviceaccount.com',effectivePermissions:[...fiscalRequiredPermissions.writer]},reviewedAt:now-1,effectivePolicyRef:'synthetic only',inheritedAndDenyReviewed:true,impersonationReviewed:true,credentialLifetimeReviewed:true};
  const evidenceDocuments=Object.fromEntries(names.map(n=>[n,Buffer.from('synthetic '+n)]));
  const evidence=Object.fromEntries(names.map(n=>[n,hash(evidenceDocuments[n])]));
- const intent={version:1,project:'optovikn99',operation:'apply',batchId,reviewSha256:fiscalDigest(review),backupSha256:sha256,cutoverId,sourceSha256,commit,iamSha256:fiscalDigest(effectiveIam),evidenceSha256:fiscalDigest(evidence),issuedAt:now-1,expiresAt:now+10000};
+ const intent={version:single?2:1,...(single?{governance,riskAccepted:true}:{}),project:'optovikn99',operation:'apply',batchId,reviewSha256:fiscalDigest(review),backupSha256:sha256,cutoverId,sourceSha256,commit,iamSha256:fiscalDigest(effectiveIam),evidenceSha256:fiscalDigest(evidence),issuedAt:now-1,expiresAt:now+10000};
  const input={intent,effectiveIam,evidence,approvals:[],review,envelope,key};
  const resign=()=>{input.approvals=roles.map(role=>({role,identity:trustedKeys[role].identity,signature:sign(null,fiscalApprovalMessage(intent,role),privateKeys[role]).toString('base64')}));};
  resign();
- const grant={intentSha256:fiscalDigest(intent),project:intent.project,commit,operator:'synthetic-operator',readerPrincipal:effectiveIam.reader.principal,writerPrincipal:effectiveIam.writer.principal,ownerExecutionApproved:true,effectiveIamVerified:true,fullBackupVerified:true,maintenanceVerified:true,paymentNeverActivated:true,expiresAt:intent.expiresAt};
- const runtime={loadTrust:async()=>({commit,trustedKeys,evidenceDocuments}),authorize:async()=>grant,confirmCurrent:async()=>true,credential:async({role,principal,intentSha256,deadline})=>{if(role==='writer')writerCalls++;else readerCalls++;return {principal,intentSha256,expiresAt:deadline,token:'synthetic-'+role};},claimAttempt:async({operation,batchId})=>{const k=operation+':'+batchId;if(claims.has(k))return false;claims.add(k);return true;},recordOutcome:async o=>outcomes.push(o)};
- const execute=createFiscalOperator(runtime,{clock:()=>now,makeReader:()=>task=>run(task,true),makeWriter:({operation,batchId,productPaths})=>task=>run(async tx=>{const marker=await tx.get(markerPath);return fiscalTransactionScope({operation,batchId,productPaths})(task,tx,marker);})});
+ const grant={intentSha256:fiscalDigest(intent),project:intent.project,commit,operator:single?trustedKeys.owner.identity:'synthetic-operator',...(single?{version:2}:{}),readerPrincipal:effectiveIam.reader.principal,writerPrincipal:effectiveIam.writer.principal,ownerExecutionApproved:true,effectiveIamVerified:true,fullBackupVerified:true,maintenanceVerified:true,paymentNeverActivated:true,expiresAt:intent.expiresAt};
+ const runtime={loadTrust:async()=>({commit,trustedKeys,evidenceDocuments,governance}),authorize:async()=>grant,confirmCurrent:async()=>true,credential:async({role,principal,intentSha256,deadline})=>{if(role==='writer')writerCalls++;else readerCalls++;return {principal,intentSha256,expiresAt:deadline,token:'synthetic-'+role};},claimAttempt:async({operation,batchId})=>{const k=operation+':'+batchId;if(claims.has(k))return false;claims.add(k);return true;},recordOutcome:async o=>outcomes.push(o)};
+ const execute=createFiscalOperator(runtime,{clock:()=>now,makeReader:()=>task=>run(task,true),makeWriter:({operation,batchId,productPaths,governance})=>task=>run(async tx=>{const marker=await tx.get(markerPath);return fiscalTransactionScope({operation,batchId,productPaths,governance})(task,tx,marker);})});
  return {input,runtime,execute,db,paths,initial,grant,evidenceDocuments,outcomes,stats:()=>({writerCalls,readerCalls,commits}),lose:()=>{loseResponse=true;},failRead:()=>{readFailure=true;},resign,prepareRollback:async()=>{
   const snapshot=await captureFiscalSnapshot(task=>run(task,true),batchId),next=sealFiscalSnapshot(snapshot,key);
   delete input.review;input.auditSha256=fiscalDigest(db.get(auditPath));input.envelope=next.envelope;
@@ -100,4 +102,23 @@ test('separately signed rollback restores all five products through the nested s
  for(let i=0;i<5;i++)assert.deepEqual(s.db.get(s.paths[i]),{...s.initial[i],revision:3,updatedAt:now});
  assert.equal(s.db.get(auditPath).changes.length,5);assert.equal(s.db.get('n99FiscalRollbacks/'+batchId).count,5);
  await assert.rejects(s.execute(s.input));assert.equal(s.stats().commits,2);
+});
+
+test('single owner applies and rolls back with honest versioned audit and scoped writer',async()=>{
+ const s=await fixture(true);assert.equal((await s.execute(s.input)).status,'COMMIT_VERIFIED');
+ const a=s.db.get(auditPath);assert.equal(a.version,2);assert.equal(a.governance,'single-owner-v2');assert.equal(a.reviewer,null);assert.equal(a.operator,'synthetic-owner');
+ for(let i=0;i<5;i++)assert.deepEqual(s.db.get(s.paths[i]),{...s.initial[i],fiscal,revision:2,updatedAt:now});
+ await s.prepareRollback();assert.equal((await s.execute(s.input)).status,'COMMIT_VERIFIED');
+ const undo=s.db.get('n99FiscalRollbacks/'+batchId);assert.equal(undo.version,2);assert.equal(undo.governance,'single-owner-v2');assert.equal(undo.reviewer,null);
+ assert.equal(s.stats().commits,2);
+});
+test('single owner cannot downgrade independent runtime or omit evidence, owner approval, or risk acceptance',async()=>{
+ for(const kind of ['default','evidence','owner','risk']){
+  const s=await fixture(true);
+  if(kind==='default'){const load=s.runtime.loadTrust;s.runtime.loadTrust=async()=>({...await load(),governance:undefined});}
+  if(kind==='evidence')delete s.evidenceDocuments.taxStatus;
+  if(kind==='owner')s.input.approvals=[];
+  if(kind==='risk'){s.input.intent.riskAccepted=false;s.resign();}
+  await assert.rejects(s.execute(s.input));assert.equal(s.stats().writerCalls,0);assert.equal(s.stats().commits,0);
+ }
 });

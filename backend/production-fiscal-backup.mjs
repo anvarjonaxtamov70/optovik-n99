@@ -43,7 +43,7 @@ export async function executeBackedFiscalOperation({run,operation,request,envelo
  const a=request?.authorization,backup=openFiscalSnapshot(envelope,key,a?.backupSha256);
  ok(backup.batchId===request.batchId&&backup.marker.cutoverId===a.cutoverId&&backup.marker.sourceSha256===a.sourceSha256,'fiscal-backup-scope');
  ok(operation==='apply'?backup.audit===null&&backup.rollback===null:operation==='rollback'&&backup.audit!==null&&backup.rollback===null,'fiscal-backup-state');
- const scope=fiscalTransactionScope({operation,batchId:request.batchId,productPaths:backup.products.map(p=>p.path)});
+ const scope=fiscalTransactionScope({operation,batchId:request.batchId,productPaths:backup.products.map(p=>p.path),governance:a.governance});
  const guarded=task=>run(async tx=>{
   const live=await capture(tx,request.batchId);
   ok(same(live,backup),'fiscal-backup-stale');
@@ -56,7 +56,7 @@ export async function verifyFiscalReadback({readOnlyRun,operation,batchId,envelo
  const before=openFiscalSnapshot(envelope,key,backupSha256),after=await captureFiscalSnapshot(readOnlyRun,batchId);
  ok(before.batchId===batchId&&same(before.marker,after.marker)&&before.products.length===after.products.length,'fiscal-readback-mismatch');
  const record=after.audit;
- ok(record?.batchId===batchId&&Array.isArray(record.changes)&&record.changes.length<=20,'fiscal-readback-mismatch');
+ ok(record?.batchId===batchId&&(record.version===1&&!Object.hasOwn(record,'governance')||record.version===2&&record.governance==='single-owner-v2'&&record.reviewer===null)&&Array.isArray(record.changes)&&record.changes.length<=20,'fiscal-readback-mismatch');
  const byPath=new Map(after.products.map(p=>[p.path,p.value])),changes=new Map(record.changes.map(c=>['n99Categories/'+encodeURIComponent(c.cat)+'/products/'+encodeURIComponent(c.id),c]));
  ok(changes.size===record.changes.length,'fiscal-readback-mismatch');
  if(operation==='apply'){
