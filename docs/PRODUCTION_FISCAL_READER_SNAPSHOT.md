@@ -14,4 +14,4 @@ The underlying existing capture query requires explicit archived=false; independ
 
 The Reader checks the existence of any Payme ledger document in the same snapshot transaction, with only document names projected and no dependence on a payment index field. The Writer repeats that check inside the write transaction before applying or rolling back the fiscal batch. Existing ledger history or a failed lookup stops the operation. Keep the ledger and reconcile any unexpected record through the incident procedure.
 
-CI uses only fake responses and synthetic records; no live access is executed by these tests or this PR.
+Unit tests use mocked transport, and the Firestore rehearsal uses synthetic records in a disposable emulator.
