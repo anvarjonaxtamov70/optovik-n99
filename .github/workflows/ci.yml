@@ -77,6 +77,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/n99-fiscal-test" --no-save --package-lock=false --ignore-scripts miniflare@5.20261207.0
           export N99_MINIFLARE_ENTRY="$RUNNER_TEMP/n99-fiscal-test/node_modules/miniflare/dist/src/index.js"
           npx --yes firebase-tools@14 emulators:exec --config backend/firebase.firestore.local.json --only firestore --project demo-n99-firestore "node --test tests/fiscal-cloud.emulator.mjs"
+          N99_TEST_GOVERNANCE=single-owner-v2 npx --yes firebase-tools@14 emulators:exec --config backend/firebase.firestore.local.json --only firestore --project demo-n99-firestore "node --test tests/fiscal-cloud.emulator.mjs"
       - name: Firestore emulator diagnostic log on failure
         if: failure()
         run: |
