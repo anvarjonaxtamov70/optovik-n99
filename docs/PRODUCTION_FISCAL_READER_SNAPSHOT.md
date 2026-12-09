@@ -12,4 +12,6 @@ The example alone is not runnable in an interactive terminal; credential input i
 
 The underlying existing capture query requires explicit archived=false; independently verify all intended active products match the reviewed catalog and that no missing archived field hides a product. Count agreement alone is not classification approval or proof of completeness. Capture is operation-scoped, not a full backup; does not cover Auth, Storage, other Firestore collections or configuration. The full production recovery backup, exact fresh IAM and maintenance evidence, independently pinned reviewer keys, signed readiness and lease remain required. The production transaction must still recheck the exact snapshot inside the operation. Never reuse a stale snapshot or sign unverified facts. Real Payme remains disabled.
 
-CI uses only fake responses and synthetic records; no live access is executed by these tests or this PR.
+The Reader checks the existence of any Payme ledger document in the same snapshot transaction, with only document names projected and no dependence on a payment index field. The Writer repeats that check inside the write transaction before applying or rolling back the fiscal batch. Existing ledger history or a failed lookup stops the operation. Keep the ledger and reconcile any unexpected record through the incident procedure.
+
+Unit tests use mocked transport, and the Firestore rehearsal uses synthetic records in a disposable emulator.

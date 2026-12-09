@@ -18,6 +18,16 @@ export function productionFirestoreReadOnlyRunner({token,deadline,fetcher=fetch,
   const run=makeRunner({token,deadline,fetcher,clock,onTiming,database:PRODUCTION_DATABASE,origin:'https://firestore.googleapis.com',rejectRedirects:true});
   return task=>run(task,{readOnly:true});
 }
+// The fiscal import and its rollback apply only to a cash-only dataset.
+// Use an unfiltered existence check so a missing payment index field cannot hide a record.
+export async function assertNoPaymeHistory(tx){
+  const rows=await tx.query({
+    from:[{collectionId:'n99PaymeTransactions'}],
+    select:{fields:[{fieldPath:'__name__'}]},
+    limit:1,
+  },{namesOnly:true});
+  if(rows.length!==0)fail('production-fiscal-payme-history',403);
+}
 // Internal production transaction capability. No entrypoint or writer credentials
 // are provided here. Every operation rechecks the cutover marker in its transaction.
 export function productionFirestoreBusinessRunner({env,token,deadline,fetcher=fetch,clock=Date.now,onTiming}){
@@ -66,6 +76,7 @@ export function productionFirestoreFiscalRunner({env,token,deadline,fetcher=fetc
   return task=>run(async tx=>{
     const marker=await tx.get('n99Settings/dataset');
     if(marker?.kind!=='production'||marker.version!==1||marker.state!=='active'||marker.authority!=='firestore'||marker.legacyWritesFrozen!==true||marker.cutoverId!==release||marker.sourceSha256!==source||marker.payme!==undefined)fail('production-fiscal-marker',403);
+    await assertNoPaymeHistory(tx);
     return scope(task,tx,marker);
   });
 }
@@ -262,7 +273,7 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,local
           get:async path=>(await getAll([path]))[0],
           getAll,
           // Internal structured query only. Never forward arbitrary client queries.
-          query:async (structuredQuery)=>{
+          query:async (structuredQuery,{namesOnly=false}={})=>{
             if(writes.size)fail('read-after-write');
             const limit=structuredQuery?.limit;
             if(!Number.isSafeInteger(limit)||limit<1||reads+limit>readBudget)fail('read-limit');
@@ -278,9 +289,11 @@ function makeRunner({token,deadline,fetcher,clock,database,origin,onTiming,local
                 fail('invalid-query-response');
               }
               const doc=row.document;
-              if(typeof doc.name!=='string'||!doc.name.startsWith(database+'/documents/')||seen.has(doc.name)||typeof doc.fields?.payload?.stringValue!=='string')fail('invalid-query-response');
+              if(typeof doc.name!=='string'||!doc.name.startsWith(database+'/documents/')||seen.has(doc.name))fail('invalid-query-response');
               const path=doc.name.slice((database+'/documents/').length);
               documentPath(path);seen.add(doc.name);
+              if(namesOnly){out.push({path});continue;}
+              if(typeof doc.fields?.payload?.stringValue!=='string')fail('invalid-query-response');
               out.push({path,value:JSON.parse(doc.fields.payload.stringValue)});
             }
             if(out.length>limit)fail('invalid-query-response');

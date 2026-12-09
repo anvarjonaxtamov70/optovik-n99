@@ -13,7 +13,7 @@ function fixture(){
  const productPaths=Array.from({length:5},(_,i)=>'n99Categories/synthetic/products/item-'+i);
  const initial=productPaths.map((_,i)=>({nomi:'Synthetic '+i,artikul:'SYN-'+i,birlik:'dona',archived:false,revision:i+1,narxi:100+i,qoldiq:i,updatedAt:now-1,...(i===1?{fiscal:null}:i===2?{fiscal:{...fiscal}}:{})}));
  const db=new Map([[markerPath,structuredClone(marker)],...productPaths.map((p,i)=>[p,structuredClone(initial[i])])]);
- const run=async(task,options={})=>{const writes=new Map();const read=()=>assert.equal(writes.size,0);const r=await task({get:async p=>{read();return structuredClone(db.get(p)??null);},query:async q=>{read();assert.equal(q.limit,21);return [...db].filter(([p,v])=>p.includes('/products/')&&v.archived!==true).map(([path,value])=>({path,value:structuredClone(value)}));},set:(p,v)=>{assert.notEqual(options.readOnly,true);writes.set(p,structuredClone(v));}});for(const [p,v] of writes)db.set(p,v);return r;};
+ const run=async(task,options={})=>{const writes=new Map();const read=()=>assert.equal(writes.size,0);const r=await task({get:async p=>{read();return structuredClone(db.get(p)??null);},query:async q=>{read();if(q.from[0].collectionId==='n99PaymeTransactions')return [];assert.equal(q.limit,21);return [...db].filter(([p,v])=>p.includes('/products/')&&v.archived!==true).map(([path,value])=>({path,value:structuredClone(value)}));},set:(p,v)=>{assert.notEqual(options.readOnly,true);writes.set(p,structuredClone(v));}});for(const [p,v] of writes)db.set(p,v);return r;};
  const readOnlyRun=task=>run(task,{readOnly:true});
  const review={version:1,project:'optovikn99',catalogSourceRef:'synthetic',accountantApprovalRef:'synthetic only',products:initial.map((p,i)=>({cat:'synthetic',id:'item-'+i,expectedName:p.nomi,expectedRevision:p.revision,article:p.artikul,unit:p.birlik,catalogEvidenceRef:'synthetic',reviewed:true,fiscal:{...fiscal}}))};
  const prepare=async(operation='apply',auditSha256)=>{const snapshot=await captureFiscalSnapshot(readOnlyRun,batch),{envelope,sha256}=sealFiscalSnapshot(snapshot,key),at=operation==='apply'?now:now+1;const authorization={operation,batchId:batch,subjectSha256:operation==='apply'?fiscalDigest(review):auditSha256,cutoverId,sourceSha256,backupSha256:sha256,approvalId:(operation==='apply'?'a':'f').repeat(32),operator:'operator',reviewer:'reviewer',expiresAt:at+10000,maintenanceVerified:true,paymentNeverActivated:true};const request={batchId:batch,now:at,authorization,...(operation==='apply'?{review}:{auditSha256})};return {run,operation,request,envelope,key};};
@@ -28,6 +28,34 @@ test('backed operation cannot silently replay after successful commit; readback 
 test('scope denies foreign paths, marker writes, inventory mutation, missing audit and malformed fiscal',async()=>{const s=fixture(),scope=fiscalTransactionScope({operation:'apply',batchId:batch,productPaths:s.productPaths}),call=task=>s.run(tx=>scope(task,tx,marker)),p=s.productPaths[0];await assert.rejects(call(tx=>tx.get('n99Customers/other')),/path-forbidden/);await assert.rejects(call(tx=>tx.set(markerPath,marker)),/path-forbidden/);await assert.rejects(call(async tx=>{const old=await tx.get(p);tx.set(p,{...old,qoldiq:99,revision:old.revision+1,updatedAt:now,fiscal});}),/business-fields-forbidden/);await assert.rejects(call(async tx=>{const old=await tx.get(p);tx.set(p,{...old,revision:old.revision+1,updatedAt:now,fiscal});}),/audit-required/);await assert.rejects(call(async tx=>{const old=await tx.get(p);tx.set(p,{...old,revision:old.revision+1,updatedAt:now,fiscal:{mxik:'bad'}});}),/fiscal-data-invalid/);assert.deepEqual(s.db.get(p),s.initial[0]);});
 test('scope disallows arbitrary query and preexisting audit overwrite',async()=>{const s=fixture(),scope=fiscalTransactionScope({operation:'apply',batchId:batch,productPaths:s.productPaths});await assert.rejects(s.run(tx=>scope(t=>t.query({limit:1}),tx,marker)),/query-forbidden/);s.db.set(auditPath,{batchId:batch,version:1});await assert.rejects(s.run(tx=>scope(async t=>{await t.get(auditPath);t.set(auditPath,{batchId:batch,version:1});},tx,marker)),/audit-write-forbidden/);});
 test('production fiscal capability is default denied before any network call',()=>{const s=fixture();let calls=0;const args={env:{},token:'synthetic',deadline:now+1000,fetcher:()=>{calls++;throw Error('network forbidden');},operation:'apply',batchId:batch,productPaths:s.productPaths};assert.throws(()=>productionFirestoreFiscalRunner(args),/production-fiscal-disabled/);assert.equal(calls,0);});
+test('production Writer rechecks ledger existence inside the write transaction before its task',async()=>{
+ const s=fixture(),prefix='projects/optovikn99/databases/(default)/documents',calls=[];
+ const env={FIREBASE_PROJECT_ID:'optovikn99',N99_DATASET:'production',N99_FIRESTORE_CANDIDATE:'disabled',
+  N99_PRODUCTION_FISCAL_IMPORT:'enabled',N99_PAYME_MODE:'disabled',N99_PRODUCTION_PAYME:'disabled',
+  N99_PAYME_FISCAL:'disabled',N99_PAYME_RECEIPTS:'disabled',N99_PRODUCTION_PAYME_EXPIRY:'disabled',
+  N99_PRODUCTION_PAYME_AUTH_PROBE:'disabled',N99_PRODUCTION_CUTOVER_ID:cutoverId,N99_PRODUCTION_SOURCE_SHA256:sourceSha256};
+ const fetcher=async(url,init)=>{
+  const method=url.split(':').at(-1),body=JSON.parse(init.body);
+  assert.equal(url,'https://firestore.googleapis.com/v1/'+prefix+':'+method);
+  calls.push(method);
+  if(method==='beginTransaction'){
+   assert.deepEqual(body.options,{readWrite:{}});
+   return Response.json({transaction:'writer'});
+  }
+  assert.equal(body.transaction,'writer');
+  if(method==='batchGet')return Response.json([{found:{name:prefix+'/'+markerPath,fields:{payload:{stringValue:JSON.stringify(marker)}}}}]);
+  if(method==='runQuery'){
+   assert.deepEqual(body.structuredQuery,{from:[{collectionId:'n99PaymeTransactions'}],select:{fields:[{fieldPath:'__name__'}]},limit:1});
+   return Response.json([{document:{name:prefix+'/n99PaymeTransactions/old-record'}}]);
+  }
+  assert.equal(method,'rollback');
+  return Response.json({});
+ };
+ const run=productionFirestoreFiscalRunner({env,token:'synthetic',clock:()=>now,deadline:now+1000,
+  fetcher,operation:'apply',batchId:batch,productPaths:s.productPaths});
+ await assert.rejects(run(()=>assert.fail('Writer task must not run')),/production-fiscal-payme-history/);
+ assert.deepEqual(calls,['beginTransaction','batchGet','runQuery','rollback']);
+});
 
 test('lost apply response reconciles verified commit without writing again',async()=>{const s=fixture(),p=await s.prepare();await executeBackedFiscalOperation(p);const before=structuredClone(s.db);const r=await reconcileFiscalOutcome({readOnlyRun:s.readOnlyRun,operation:p.operation,request:p.request,envelope:p.envelope,key});assert.equal(r.status,'COMMIT_VERIFIED');assert.equal(r.automaticRetryAllowed,false);assert.deepEqual(s.db,before);});
 test('unchanged backup is no commit observed, never permission to retry',async()=>{const s=fixture(),p=await s.prepare();const r=await reconcileFiscalOutcome({readOnlyRun:s.readOnlyRun,operation:p.operation,request:p.request,envelope:p.envelope,key});assert.equal(r.status,'NO_COMMIT_OBSERVED');assert.equal(r.automaticRetryAllowed,false);assert.equal(s.db.has(auditPath),false);});
@@ -63,7 +91,10 @@ function recoveryFixture(s,p,{denied=false}={}){
    const val=s.db.get(name.slice(prefix.length+1));
    return val===undefined?{missing:name}:{found:doc(name,val)};
   }));
-  if(method==='runQuery')return Response.json(s.productPaths.map(path=>({document:doc(prefix+'/'+path,s.db.get(path))})));
+  if(method==='runQuery'){
+   if(body.structuredQuery.from[0].collectionId==='n99PaymeTransactions')return Response.json([]);
+   return Response.json(s.productPaths.map(path=>({document:doc(prefix+'/'+path,s.db.get(path))})));
+  }
   assert.equal(method,'rollback');
   return Response.json({});
  };
@@ -85,7 +116,7 @@ test('independent Reader recovers committed apply and rollback from the original
   assert.equal(report.productionWrites,0);
   assert.equal(report.automaticRetryAllowed,false);
   assert.doesNotMatch(JSON.stringify(report),/synthetic|n99Categories|approvalId/);
-  assert.deepEqual(calls,['beginTransaction','batchGet','batchGet','batchGet','runQuery','rollback']);
+  assert.deepEqual(calls,['beginTransaction','runQuery','batchGet','batchGet','batchGet','runQuery','rollback']);
   assert.deepEqual(s.db,before);
  }
 });
