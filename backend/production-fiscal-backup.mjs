@@ -1,7 +1,7 @@
 // Node-only offline backup and independently verified readback. Never imported by a Worker.
 import {randomBytes,createCipheriv,createDecipheriv,createHash} from 'node:crypto';
 import {fiscalDigest,applyFiscalImport,rollbackFiscalImport} from './production-fiscal-import.mjs';
-import {fiscalTransactionScope} from './firestore-rest.mjs';
+import {assertNoPaymeHistory,fiscalTransactionScope} from './firestore-rest.mjs';
 import {validateProductFiscal} from './payme-fiscal.mjs';
 const markerPath='n99Settings/dataset',magic=Buffer.from('N99FISCAL1'),max=8*1024*1024;
 const id=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
@@ -21,7 +21,10 @@ async function capture(tx,batchId){
 }
 export async function captureFiscalSnapshot(readOnlyRun,batchId){
  ok(id(batchId));
- return readOnlyRun(tx=>capture(tx,batchId),{readOnly:true});
+ return readOnlyRun(async tx=>{
+  await assertNoPaymeHistory(tx);
+  return capture(tx,batchId);
+ },{readOnly:true});
 }
 export function sealFiscalSnapshot(snapshot,key){
  validate(snapshot);ok(Buffer.isBuffer(key)&&key.length===32);

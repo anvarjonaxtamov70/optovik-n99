@@ -104,4 +104,11 @@ test('fiscal transaction rehearsal in fresh local emulator',async t=>{
   await assert.rejects(rollback(reverse(second,r.auditSha256,now+6)),/product-changed/);
   assert.deepEqual(await readAll(),changed);assert.equal(await read(undo(second)),null);
  });
+ await t.test('a Payme ledger record blocks a cash-only snapshot without changing the catalog',async()=>{
+  const {captureFiscalSnapshot}=await import('../backend/production-fiscal-backup.mjs');
+  const before=await readAll();
+  await run(tx=>tx.set('n99PaymeTransactions/synthetic-history',{time:now,state:-1}));
+  await assert.rejects(captureFiscalSnapshot(task=>run(task,{readOnly:true}),batch),/production-fiscal-payme-history/);
+  assert.deepEqual(await readAll(),before);
+ });
 });

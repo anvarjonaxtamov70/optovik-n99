@@ -7,7 +7,7 @@ const batchId='a'.repeat(32),prefix='projects/optovikn99/databases/(default)/doc
 const marker={kind:'production',version:1,state:'active',authority:'firestore',legacyWritesFrozen:true,cutoverId:'b'.repeat(32),sourceSha256:'c'.repeat(64)};
 const path='n99Categories/test/products/item';
 const doc=(name,value)=>({name:prefix+'/'+name,fields:{payload:{stringValue:JSON.stringify(value)}}});
-function fake({dataset=marker,audit=null,rollback=null,products=[{revision:0,archived:false}],deny=false}={}){
+function fake({dataset=marker,audit=null,rollback=null,products=[{revision:0,archived:false}],deny=false,history=false}={}){
  const calls=[];
  const fetcher=async(url,init)=>{
   assert.ok(url.startsWith('https://firestore.googleapis.com/v1/'+prefix+':'));
@@ -27,6 +27,11 @@ function fake({dataset=marker,audit=null,rollback=null,products=[{revision:0,arc
    }));
   }
   if(method==='runQuery'){
+   if(body.structuredQuery.from[0].collectionId==='n99PaymeTransactions'){
+    assert.deepEqual(body.structuredQuery,{from:[{collectionId:'n99PaymeTransactions'}],select:{fields:[{fieldPath:'__name__'}]},limit:1});
+    assert.equal(body.transaction,'synthetic');
+    return Response.json(history?[{document:{name:prefix+'/n99PaymeTransactions/old-record'}}]:[]);
+   }
    assert.equal(body.structuredQuery.from[0].collectionId,'products');
    return Response.json(products.map((v,i)=>({document:doc(i?path+i:path,v)})));
   }
@@ -37,7 +42,7 @@ function fake({dataset=marker,audit=null,rollback=null,products=[{revision:0,arc
 const args=(f,extra={})=>({token:'synthetic-reader',key:randomBytes(32),batchId,operation:'apply',expectedProducts:1,clock:()=>1000,deadline:46000,fetcher:f.fetcher,...extra});
 test('reader snapshot captures exact fixed project in one read-only transaction and authenticates output',async()=>{
  const f=fake(),a=args(f),r=await prepareReaderSnapshot(a);
- assert.deepEqual(f.calls,['beginTransaction','batchGet','batchGet','batchGet','runQuery','rollback']);
+ assert.deepEqual(f.calls,['beginTransaction','runQuery','batchGet','batchGet','batchGet','runQuery','rollback']);
  assert.equal(openFiscalSnapshot(r.envelope,a.key,r.report.sha256).products[0].path,path);
  assert.equal(r.report.productionWrites,0);assert.equal(r.report.productionAuthorized,false);
  assert.equal(r.report.externalVerificationRequired,true);
@@ -52,6 +57,11 @@ test('wrong dataset, count mismatch and existing audit block apply',async()=>{
  for(const [fixture,extra] of [[{dataset:{kind:'synthetic-only'}},{}],[{}, {expectedProducts:2}],[{audit:{batchId}},{}],[{rollback:{batchId}},{}]]){
   const f=fake(fixture);await assert.rejects(prepareReaderSnapshot(args(f,extra)));assert.ok(!f.calls.includes('commit'));
  }
+});
+test('any Payme ledger history blocks the reader snapshot even when the activation marker is absent',async()=>{
+ const f=fake({history:true});
+ await assert.rejects(prepareReaderSnapshot(args(f)),/production-fiscal-payme-history/);
+ assert.deepEqual(f.calls,['beginTransaction','runQuery','rollback']);
 });
 test('rollback requires matching audit and no previous rollback',async()=>{
  const f=fake({audit:{batchId}});

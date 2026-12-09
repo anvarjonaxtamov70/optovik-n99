@@ -25,7 +25,7 @@ async function fixture(single=false){
  const run=async(task,readOnly=false)=>{
   if(readOnly&&readFailure)throw Error('synthetic-read-failed');
   const writes=new Map();
-  const result=await task({get:async p=>structuredClone(db.get(p)??null),query:async()=>paths.map(path=>({path,value:structuredClone(db.get(path))})),set:(p,v)=>{assert.equal(readOnly,false);writes.set(p,structuredClone(v));}});
+  const result=await task({get:async p=>structuredClone(db.get(p)??null),query:async q=>q.from[0].collectionId==='n99PaymeTransactions'?[]:paths.map(path=>({path,value:structuredClone(db.get(path))})),set:(p,v)=>{assert.equal(readOnly,false);writes.set(p,structuredClone(v));}});
   if(writes.size){for(const [p,v] of writes)db.set(p,v);commits++;if(loseResponse)throw Error('synthetic-lost-response');}
   return result;
  };
