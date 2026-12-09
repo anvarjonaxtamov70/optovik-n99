@@ -4,7 +4,7 @@ import {lstat,open} from 'node:fs/promises';
 import {resolve,dirname,join} from 'node:path';
 import {createHash,createPublicKey,verify} from 'node:crypto';
 import {fiscalDigest} from './production-fiscal-import.mjs';
-import {reviewFiscalReadiness} from './production-fiscal-readiness-gate.mjs';
+import {reviewFiscalReadiness,SINGLE_OWNER} from './production-fiscal-readiness-gate.mjs';
 import {reviewProductionFiscalCatalog} from './production-fiscal-review.mjs';
 import {openFiscalSnapshot} from './production-fiscal-backup.mjs';
 
@@ -18,29 +18,33 @@ const flags=['ownerExecutionApproved','effectiveIamVerified','fullBackupVerified
 const leaseFields=['version','leaseId','intentSha256','project','commit','operator','readerPrincipal','writerPrincipal','issuedAt','expiresAt',...flags];
 
 export function hostLeaseMessage(grant,role){
- ok(['owner','securityReviewer'].includes(role));
- return Buffer.from('N99-FISCAL-HOST-LEASE-V1\n'+role+'\n'+fiscalDigest(grant));
+ ok((grant.version===2?['owner']:['owner','securityReviewer']).includes(role));
+ return Buffer.from((grant.version===2?'N99-FISCAL-SINGLE-OWNER-LEASE-V2':'N99-FISCAL-HOST-LEASE-V1')+'\n'+role+'\n'+fiscalDigest(grant));
 }
-export function verifyHostLease(bundle,{intent,trustedKeys,operator,now}){
+export function verifyHostLease(bundle,{intent,trustedKeys,operator,now,governance}){
+ const single=governance===SINGLE_OWNER;
+ const roles=single?['owner']:['owner','securityReviewer'];
+ ok(governance===undefined||governance==='independent'||single,'fiscal-host-governance');
+ ok(single?intent.version===2&&intent.governance===SINGLE_OWNER&&intent.riskAccepted===true&&exact(trustedKeys,['owner']):intent.version!==2,'fiscal-host-governance');
  ok(exact(bundle,['grant','approvals']),'fiscal-host-lease-format');
  const {grant:g,approvals}=bundle;
- ok(exact(g,leaseFields)&&g.version===1&&hex(g.leaseId,32)&&g.intentSha256===fiscalDigest(intent)&&g.project===project&&
- g.commit===intent.commit&&g.operator===operator&&typeof operator==='string'&&operator.length>0&&operator!==trustedKeys.securityReviewer.identity&&
+ ok(exact(g,leaseFields)&&g.version===(single?2:1)&&hex(g.leaseId,32)&&g.intentSha256===fiscalDigest(intent)&&g.project===project&&
+ g.commit===intent.commit&&g.operator===operator&&typeof operator==='string'&&operator.length>0&&(single?operator===trustedKeys.owner.identity:operator!==trustedKeys.securityReviewer.identity)&&
  g.readerPrincipal===reader&&g.writerPrincipal===writer&&flags.every(k=>g[k]===true)&&
  Number.isSafeInteger(now)&&Number.isSafeInteger(g.issuedAt)&&Number.isSafeInteger(g.expiresAt)&&
  g.issuedAt>=intent.issuedAt&&g.issuedAt<=now&&g.expiresAt>now&&g.expiresAt<=intent.expiresAt&&g.expiresAt-g.issuedAt<=900000,
  'fiscal-host-lease-invalid');
- ok(Array.isArray(approvals)&&approvals.length===2,'fiscal-host-lease-signatures');
+ ok(Array.isArray(approvals)&&approvals.length===roles.length,'fiscal-host-lease-signatures');
  const seen=new Set(),fingerprints=new Set();
  for(const a of approvals){
-  ok(exact(a,['role','identity','signature'])&&['owner','securityReviewer'].includes(a.role)&&!seen.has(a.role),'fiscal-host-lease-signatures');
+  ok(exact(a,['role','identity','signature'])&&roles.includes(a.role)&&!seen.has(a.role),'fiscal-host-lease-signatures');
   const pin=trustedKeys[a.role],key=createPublicKey(pin.publicKeyPem),fp=hash(key.export({type:'spki',format:'der'}));
   ok(key.asymmetricKeyType==='ed25519'&&fp===pin.fingerprint&&!fingerprints.has(fp)&&a.identity===pin.identity&&typeof a.signature==='string'&&/^[A-Za-z0-9+/]{86}==$/.test(a.signature),'fiscal-host-lease-signatures');
   const sig=Buffer.from(a.signature,'base64');
   ok(sig.length===64&&sig.toString('base64')===a.signature&&verify(null,hostLeaseMessage(g,a.role),key,sig),'fiscal-host-lease-signatures');
   seen.add(a.role);fingerprints.add(fp);
  }
- ok(trustedKeys.owner.identity!==trustedKeys.securityReviewer.identity,'fiscal-host-lease-signatures');
+ ok(single||trustedKeys.owner.identity!==trustedKeys.securityReviewer.identity,'fiscal-host-lease-signatures');
  return structuredClone(g);
 }
 
@@ -86,7 +90,7 @@ export async function loadHostTrust(intent,root='/etc/n99-fiscal'){
 export function inspectHostInput(input,trust,now){
  const {intent,effectiveIam,evidence,approvals,review,auditSha256,envelope,key}=input;
  ok(intent.project===project&&intent.commit===trust.commit&&effectiveIam.reader.principal===reader&&effectiveIam.writer.principal===writer,'fiscal-host-scope');
- const gate=reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys:trust.trustedKeys,now});
+ const gate=reviewFiscalReadiness({intent,effectiveIam,evidence,approvals,trustedKeys:trust.trustedKeys,now,governance:trust.governance});
  ok(gate.offlineEvidenceReady,'fiscal-host-readiness-blocked');
  for(const name of evidenceNames)ok(Buffer.isBuffer(trust.evidenceDocuments[name])&&hash(trust.evidenceDocuments[name])===evidence[name],'fiscal-host-evidence-mismatch');
  ok(intent.operation==='apply'?review!==undefined&&auditSha256===undefined&&fiscalDigest(review)===intent.reviewSha256:
