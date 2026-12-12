@@ -12,6 +12,8 @@ import {createFiscalControlClient, createFiscalWifCredentials, loadFiscalActions
  reconcileFiscalActionsAttempt, requestGitHubFiscalIdentity, sealCloudFiscalPacket} from '../backend/production-fiscal-cloud-runtime.mjs';
 import {fiscalPrincipals, fiscalRepo, fiscalWifPolicy, githubIssuer} from '../backend/production-fiscal-cloud-policy.mjs';
 import {createFiscalOperator} from '../backend/production-fiscal-operator.mjs';
+import {finalFiscalCliFixture} from './final-fiscal-cli-fixture.mjs';
+import {windowProofNames, cleanupProofNames} from '../backend/final-fiscal-window.mjs';
 import {fiscalRequiredPermissions} from '../backend/production-fiscal-readiness-gate.mjs';
 import {fiscalEvidenceNames, fiscalLeaseSigningMessages, finalizeFiscalPacket, prepareFiscalPacket} from '../backend/production-fiscal-packet.mjs';
 import {captureFiscalSnapshot, sealFiscalSnapshot} from '../backend/production-fiscal-backup.mjs';
@@ -42,6 +44,14 @@ const review = {
   article:product.artikul, unit:product.birlik, catalogEvidenceRef:'synthetic', reviewed:true,
   fiscal:{mxik:'00000000000000001', packageCode:'1', vatPercent:0}}],
 };
+const finalOnly = process.env.N99_TEST_FINAL_ONLY === '1';
+if (finalOnly && !single) throw Error('final test requires single-owner-v2');
+if (single) {
+ const [item] = review.products;
+ for (let index = 2; index <= 5; index++) review.products.push({...item, id:'item' + index});
+}
+const syntheticProofs = names => Object.fromEntries(names.map(name =>
+ [name, createHash('sha256').update('test fixture: ' + name).digest('hex')]));
 const runLocal = (task, options) => localFirestoreRunner({host, deadline:Date.now() + 30000})(task, options);
 const readLocal = task => runLocal(task, {readOnly:true});
 
@@ -86,7 +96,18 @@ async function prepare(operation, batchId = batch, auditSha256) {
    reader:{principal:fiscalPrincipals.reader, effectivePermissions:fiscalRequiredPermissions.reader},
    writer:{principal:fiscalPrincipals.writer, effectivePermissions:fiscalRequiredPermissions.writer}},
  };
- const fields = {envelope, key, evidenceDocuments, trustedKeys:trust.trustedKeys, now};
+ const documents = {...evidenceDocuments};
+ if (single && operation === 'apply') {
+  documents.maintenancePlan = Buffer.from(JSON.stringify({
+   format:'n99-final-window-v1', project:'optovikn99', batchId, commit, windowId:randomBytes(16).toString('hex'),
+   snapshotSha256:createHash('sha256').update(envelope).digest('hex'), fullBackupSha256:createHash('sha256').update('test fixture: full backup').digest('hex'),
+   frozenAt:now-10, drainedAt:now-9, backupStartedAt:now-8, backupCompletedAt:now-7,
+   snapshotStartedAt:now-6, snapshotCompletedAt:now, inFlight:0, allWritersFrozen:true, holdUntilCloseout:true,
+   fullBackupVerified:true, keyHeldSeparately:true, authRestore:'unverified-outside-approved-fiscal-scope', authRequiredForRecovery:false,
+   proofs:syntheticProofs(windowProofNames)
+  }));
+ }
+ const fields = {envelope, key, evidenceDocuments:documents, trustedKeys:trust.trustedKeys, now};
  const draft = prepareFiscalPacket({manifest, ...fields});
  const {bundle} = finalizeFiscalPacket({draft, approvals:approvals(draft.signingMessages), ...fields});
  const grant = {version:single?2:1, leaseId:randomBytes(16).toString('hex'), intentSha256:fiscalDigest(bundle.intent),
@@ -95,7 +116,7 @@ async function prepare(operation, batchId = batch, auditSha256) {
   ownerExecutionApproved:true, effectiveIamVerified:true, fullBackupVerified:true, maintenanceVerified:true, paymentNeverActivated:true,
  };
  const lease = {grant, approvals:approvals(fiscalLeaseSigningMessages(grant))};
- return {...sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDocuments, trust, now}), key};
+ return {...sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDocuments:documents, trust, now}), key, fixture:{manifest, draft, bundle, lease, fields}};
 }
 
 // Validate the fixed production runner protocol, then translate to loopback.
@@ -152,18 +173,19 @@ function wifCredentials(mode, staged, tokens) {
  });
 }
 
-test('serverless operator persists claims through restart and uses independent readback and rollback', async t => {
+test(finalOnly ? 'final fiscal import holds the window across lost outcome, restart, cleanup, expiry and separate readback' :
+ 'serverless operator persists claims through restart and uses independent readback and rollback', async t => {
  assert.equal(await readLocal(tx=>tx.get(markerPath)), null, 'fresh disposable emulator required');
- await runLocal(tx=>{tx.set(markerPath,dataset);tx.set(productPath,product);});
+ await runLocal(tx=>{tx.set(markerPath,dataset);for (const row of review.products) tx.set('n99Categories/synthetic/products/' + row.id,product);});
  const directory = await mkdtemp(join(tmpdir(), 'n99-do-test-'));
- let mf;
+ let mf, namespace = 0;
  const start = async (enabled='enabled') => {
   if (mf) await mf.dispose();
   mf = new Miniflare(convertV4MiniflareOptions({
-   modules:['control','policy'].map(file=>({type:'ESModule',
-    path:fileURLToPath(new URL('../backend/production-fiscal-cloud-'+file+'.mjs', import.meta.url))})),
+   modules:['production-fiscal-cloud-control','production-fiscal-cloud-policy','final-fiscal-window'].map(file=>({type:'ESModule',
+    path:fileURLToPath(new URL('../backend/'+file+'.mjs', import.meta.url))})),
    compatibilityDate:workerConfig.compatibility_date, compatibilityFlags:workerConfig.compatibility_flags,
-   durableObjects:{FISCAL_JOURNAL:{className:'FiscalCloudJournal', useSQLite:true}}, resourcePersistencePath:directory,
+   durableObjects:{FISCAL_JOURNAL:{className:'FiscalCloudJournal', useSQLite:true}}, resourcePersistencePath:join(directory,String(namespace)),
    bindings:{N99_FISCAL_CONTROL_ORIGIN:origin, N99_FISCAL_REVIEWED_COMMIT:commit,
     N99_FISCAL_EXECUTE_ACTOR_ID:executeActorId, N99_FISCAL_READBACK_ACTOR_ID:readbackActorId,
     N99_FISCAL_CONTROL_ADMIN_TOKEN:adminToken, N99_FISCAL_CONTROL_TRUST:JSON.stringify(trust), N99_FISCAL_GOVERNANCE:governance, N99_FISCAL_EXECUTION_ENABLED:enabled},
@@ -185,59 +207,110 @@ test('serverless operator persists claims through restart and uses independent r
  const execute = (staged, controls, credentials) => loadFiscalActionsOperation({...staged, commit, governance, control:controls, credentials});
  const readback = (staged, control, credentials) => reconcileFiscalActionsAttempt({...staged, governance, control, credentials, fetcher:firestoreFetch});
 
- await start('disabled');
- const canceled = await prepare('apply', '1'.repeat(32));
- const adminCanceled = await stage(canceled);
- const canceledControl = client(canceled, jwt('execute',canceled.intentSha256));
- assert.equal((await canceledControl('lease')).status,403);
- await start();
- assert.equal((await canceledControl('lease')).status,200);
- for (const invalid of [{aud:'https://elsewhere.test'}, {repository_id:'000000'}, {workflow_sha:'0'.repeat(40)},
-  {event_name:'pull_request'}, {run_id:'bad'}, {actor_id:single?'999999':readbackActorId}, {sub:`repo:${fiscalRepo}:environment:n99-fiscal-execute`}]) {
-  assert.equal((await client(canceled,jwt('execute',canceled.intentSha256,invalid))('lease')).status,403);
+ if (finalOnly) {
+  await start();
+  const interrupted = await prepare('apply','4'.repeat(32));
+  const admin = await stage(interrupted);
+  const control = client(interrupted,jwt('execute',interrupted.intentSha256));
+  let requests = 0;
+  const unknownMint = async ({role,principal,intentSha256,deadline}) => {
+   if (role === 'writer') { requests++; throw Error('simulated lost issuer reply'); }
+   return {principal,intentSha256,expiresAt:deadline,token:'access-reader'};
+  };
+  const operation = await execute(interrupted,control,unknownMint);
+  const outcome = await createFiscalOperator(operation.runtime,adapters)(operation.input);
+  assert.equal(outcome.status,'STOPPED_BEFORE_WRITE');
+  assert.equal(outcome.automaticRetryAllowed,false);
+  await assert.rejects(createFiscalOperator(operation.runtime,adapters)(operation.input), /already-claimed/);
+  assert.equal(requests,1);
+  await admin('revoke',{method:'POST'});
+  await start('disabled');
+  const held = await (await admin('status')).json();
+  assert.equal(held.mint,'PENDING');
+  assert.equal(held.writerExpiresAt,null);
+  assert.equal(held.maintenance,'HELD');
+  assert.equal((await admin('close',{method:'POST'})).status,409);
+  assert.equal(await readLocal(tx=>tx.get('n99FiscalImports/'+interrupted.meta.batchId)),null);
  }
- assert.equal((await client(canceled,jwt('execute','2'.repeat(64)))('lease')).status,403);
- const invalidSignature = jwt('execute',canceled.intentSha256);
- assert.equal((await client(canceled,invalidSignature.slice(0,-12)+'111111111111')('lease')).status,403);
- const prematureReader = client(canceled, jwt('readback',canceled.intentSha256));
- assert.equal((await prematureReader('claim',{method:'POST', body:'fixture'})).status,403);
- assert.equal((await prematureReader('packet')).status,404);
- const racing = await prepare('apply', '2'.repeat(32));
- await stage(racing);
- const contenders = ['1','2'].map(run_attempt=>client(racing,jwt('execute',racing.intentSha256,{run_attempt})));
- const claims = await Promise.all(contenders.map(control=>control('claim',{method:'POST',
-  body:Buffer.from('opaque journal fixture'), headers:{'N99-Claim-Sha256':'e'.repeat(64)}})));
- assert.deepEqual(claims.map(response=>response.status).sort(),[201,409]);
- const stoppedTokens = [];
- const stopAtClaim = async (action, options) => {
-  const response = await canceledControl(action,options);
-  if (action === 'claim') {
-   assert.equal(response.status,201);
-   assert.equal((await adminCanceled('revoke',{method:'POST'})).status,204);
+ if (!finalOnly) {
+  await start('disabled');
+  const canceled = await prepare('apply', '1'.repeat(32));
+  const adminCanceled = await stage(canceled);
+  const canceledControl = client(canceled, jwt('execute',canceled.intentSha256));
+  assert.equal((await canceledControl('lease')).status,403);
+  await start();
+  assert.equal((await canceledControl('lease')).status,200);
+  for (const invalid of [{aud:'https://elsewhere.test'}, {repository_id:'000000'}, {workflow_sha:'0'.repeat(40)},
+   {event_name:'pull_request'}, {run_id:'bad'}, {actor_id:single?'999999':readbackActorId}, {sub:`repo:${fiscalRepo}:environment:n99-fiscal-execute`}]) {
+   assert.equal((await client(canceled,jwt('execute',canceled.intentSha256,invalid))('lease')).status,403);
   }
-  return response;
- };
- const stopped = await execute(canceled,stopAtClaim,wifCredentials('execute',canceled,stoppedTokens));
- assert.equal((await createFiscalOperator(stopped.runtime,adapters)(stopped.input)).status,'STOPPED_BEFORE_WRITE');
- assert.deepEqual(stoppedTokens,['reader']);
- assert.deepEqual(await readLocal(tx=>tx.get(productPath)), product);
- assert.equal((await canceledControl('lease')).status,409);
+  assert.equal((await client(canceled,jwt('execute','2'.repeat(64)))('lease')).status,403);
+  const invalidSignature = jwt('execute',canceled.intentSha256);
+  assert.equal((await client(canceled,invalidSignature.slice(0,-12)+'111111111111')('lease')).status,403);
+  const prematureReader = client(canceled, jwt('readback',canceled.intentSha256));
+  assert.equal((await prematureReader('claim',{method:'POST', body:'fixture'})).status,403);
+  assert.equal((await prematureReader('packet')).status,404);
+  const racing = await prepare('apply', '2'.repeat(32));
+  await stage(racing);
+  const contenders = ['1','2'].map(run_attempt=>client(racing,jwt('execute',racing.intentSha256,{run_attempt})));
+  const claims = await Promise.all(contenders.map(control=>control('claim',{method:'POST',
+   body:Buffer.from('opaque journal fixture'), headers:{'N99-Claim-Sha256':'e'.repeat(64)}})));
+  assert.deepEqual(claims.map(response=>response.status).sort(),[201,409]);
+  if (single) {
+   namespace++; await start(); await stage(canceled);
+  }
+  const stoppedTokens = [];
+  const stopAtClaim = async (action, options) => {
+   const response = await canceledControl(action,options);
+   if (action === 'claim') {
+    assert.equal(response.status,201);
+    assert.equal((await adminCanceled('revoke',{method:'POST'})).status,204);
+   }
+   return response;
+  };
+  const stopped = await execute(canceled,stopAtClaim,wifCredentials('execute',canceled,stoppedTokens));
+  assert.equal((await createFiscalOperator(stopped.runtime,adapters)(stopped.input)).status,'STOPPED_BEFORE_WRITE');
+  assert.deepEqual(stoppedTokens,['reader']);
+  assert.deepEqual(await readLocal(tx=>tx.get(productPath)), product);
+  assert.equal((await canceledControl('lease')).status,409);
 
+ }
+ if (single) namespace++;
+ await start();
  const staged = await prepare('apply');
- const readerPolicy=fiscalWifPolicy('reader',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
- const writerPolicy=fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
- assert.ok(readerPolicy.attributeCondition.includes(`assertion.actor_id == '${readbackActorId}'`));
- assert.ok(writerPolicy.attributeCondition.includes(`assertion.actor_id == '${executeActorId}'`));
- assert.ok(writerPolicy.attributeCondition.includes(staged.intentSha256));
- assert.ok(writerPolicy.members[0].endsWith('repo:anvarjonaxtamov70@274799966/optovik-n99@1445511995:environment:n99-fiscal-execute'));
- assert.ok(!writerPolicy.attributeCondition.includes('n99-fiscal-readback'));
- assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,executeActorId));
- assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,'100001','100001','single-owner-v2'));
- assert.ok(staged.bytes.length > 1024 * 1024, 'exercises multi-row SQLite packet');
- const admin = await stage(staged);
+ if (!finalOnly) {
+  const readerPolicy=fiscalWifPolicy('reader',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
+  const writerPolicy=fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,readbackActorId,governance);
+  assert.ok(readerPolicy.attributeCondition.includes(`assertion.actor_id == '${readbackActorId}'`));
+  assert.ok(writerPolicy.attributeCondition.includes(`assertion.actor_id == '${executeActorId}'`));
+  assert.ok(writerPolicy.attributeCondition.includes(staged.intentSha256));
+  assert.ok(writerPolicy.members[0].endsWith('repo:anvarjonaxtamov70@274799966/optovik-n99@1445511995:environment:n99-fiscal-execute'));
+  assert.ok(!writerPolicy.attributeCondition.includes('n99-fiscal-readback'));
+  assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,executeActorId,executeActorId));
+  assert.throws(()=>fiscalWifPolicy('writer',projectNumber,commit,staged.intentSha256,'100001','100001','single-owner-v2'));
+  assert.ok(staged.bytes.length > 1024 * 1024, 'exercises multi-row SQLite packet');
+ }
+ const cli = single ? await finalFiscalCliFixture({t,directory,staged,origin,adminToken,trust,firestoreFetch,
+  dispatch:(url,init)=>mf.dispatchFetch(url,init)}) : null;
+ const admin = cli ? client(staged,adminToken) : await stage(staged);
+ if (cli) {
+  assert.equal((await cli.capture()).products,5);
+  assert.equal((await cli.run('stage')).intentSha256,staged.intentSha256);
+ }
+ let rivalControl;
+ if (single) {
+  const rival = await prepare('apply','3'.repeat(32));
+  await stage(rival);
+  rivalControl = client(rival,jwt('execute',rival.intentSha256));
+ }
  const control = client(staged,jwt('execute',staged.intentSha256)), tokens=[];
  const reader = client(staged,jwt('readback',staged.intentSha256));
- const credential = wifCredentials('execute',staged,tokens);
+ // Local interval is deliberately short. No token service is contacted in the final-only test.
+ const simulatedCredential = async ({role,principal,intentSha256,deadline}) => {
+  tokens.push(role);
+  return {principal,intentSha256,expiresAt:deadline,token:'access-' + role};
+ };
+ const credential = finalOnly ? simulatedCredential : wifCredentials('execute',staged,tokens);
  const afterClaim = async (request) => {
   if (request.role === 'writer') assert.equal((await reader('original')).status,200);
   return credential(request);
@@ -251,7 +324,8 @@ test('serverless operator persists claims through restart and uses independent r
  assert.deepEqual({...updated, updatedAt:undefined}, {...product, updatedAt:undefined, revision:2, fiscal:review.products[0].fiscal});
 
  await start();
- const {status, automaticRetryAllowed} = await readback(staged,reader,wifCredentials('readback',staged,tokens));
+ const readerCredential = finalOnly ? simulatedCredential : wifCredentials('readback',staged,tokens);
+ const {status, automaticRetryAllowed} = await readback(staged,reader,readerCredential);
  assert.equal(status,'COMMIT_VERIFIED');
  assert.equal(automaticRetryAllowed,false);
  assert.deepEqual(tokens,['reader','writer','reader']);
@@ -268,6 +342,50 @@ test('serverless operator persists claims through restart and uses independent r
  assert.equal(duplicate.status,409);
  assert.equal((await again('outcome',{method:'POST',body:'{}'})).status,409);
 
+ if (single) {
+  const state = async () => cli ? cli.run('status') : (await admin('status')).json();
+  const held = await state();
+  assert.equal(held.maintenance,'HELD');
+  assert.equal(held.mint,'ISSUED');
+  assert.equal(held.readback,null); // incident readback cannot satisfy closeout
+  const clash = await rivalControl('claim',{method:'POST', body:Buffer.from('synthetic'),
+   headers:{'N99-Claim-Sha256':'e'.repeat(64)}});
+  assert.equal(clash.status,409);
+  assert.equal((await control('close',{method:'POST'})).status,403);
+  assert.equal((await admin('close',{method:'POST'})).status,409);
+  if (cli) {
+   assert.equal((await cli.run('archive')).intentSha256,staged.intentSha256);
+   assert.equal((await cli.run('revoke')).revoked,true);
+  } else assert.equal((await admin('revoke',{method:'POST'})).status,204);
+  await start('disabled');
+  assert.equal((await reader('readpermit',{method:'POST'})).status,409);
+  const receipt = {format:'n99-final-cleanup-v1',project:'optovikn99',intentSha256:staged.intentSha256,
+   windowId:held.windowId,batchId:batch,latestWriterExpiresAt:held.writerExpiresAt,
+   verifiedAt:Date.now(),freezeStillHeld:true,executionDisabled:true,writerWifDisabled:true,
+   impersonationRemoved:true,iamPropagationVerified:true,issuanceInventoryComplete:true,
+   packetAndClaimArchived:true,proofs:syntheticProofs(cleanupProofNames)};
+  const cleanup = () => admin('cleanup',{method:'POST',body:JSON.stringify(receipt)});
+  assert.equal((await cleanup()).status,409);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0,held.writerExpiresAt-Date.now()+25)));
+  receipt.verifiedAt = Date.now();
+  if (cli) assert.equal((await cli.cleanup(receipt)).cleanupVerified,true);
+  else assert.equal((await cleanup()).status,201);
+  assert.equal((await admin('close',{method:'POST'})).status,409);
+  const unavailableReader = await reconcileFiscalActionsAttempt({...staged,governance,control:reader,
+   credentials:readerCredential,fetcher:async()=>{throw Error('simulated readback outage');}});
+  assert.equal(unavailableReader.status,'INDETERMINATE');
+  assert.equal((await admin('close',{method:'POST'})).status,409);
+  const observed = await readback(staged,reader,readerCredential);
+  assert.equal(observed.status,'COMMIT_VERIFIED');
+  assert.equal(observed.closeoutRead,true);
+  await start('disabled');
+  if (cli) assert.equal((await cli.run('close')).maintenance,'RELEASE_PERMITTED');
+  else assert.equal((await admin('close',{method:'POST'})).status,201);
+  assert.equal((await state()).maintenance,'RELEASE_PERMITTED');
+  assert.equal((await admin('close',{method:'POST'})).status,409);
+  if (finalOnly) return;
+  await start();
+ }
  const audit = await readLocal(tx=>tx.get('n99FiscalImports/'+batch));
  const undo = await prepare('rollback',batch,fiscalDigest(audit));
  const undoAdmin = await stage(undo);

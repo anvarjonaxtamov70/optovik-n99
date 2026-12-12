@@ -33,7 +33,8 @@ try {
  if (mode === 'execute') {
   const {runtime, input} = await loadFiscalActionsOperation(args);
   const result = await createFiscalOperator(runtime)(input);
-  console.log(JSON.stringify(result));
+  console.log(JSON.stringify(input.intent.governance === 'single-owner-v2' && input.intent.operation === 'apply'
+   ? {...result, maintenance:'HELD', automaticRetryAllowed:false} : result));
   if (result.status !== 'COMMIT_VERIFIED') process.exitCode = 2;
  } else {
   const result = await reconcileFiscalActionsAttempt(args);

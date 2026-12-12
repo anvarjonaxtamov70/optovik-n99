@@ -17,6 +17,8 @@ Ish bazasi `integration/studio-payme-staging`. Audit boshida u [#84 merge commit
 | Approval-oldi dasturiy tuzatish | Fiskal Reader snapshot va Production Writer tranzaksiyasi Payme ledger’da har qanday yozuv borligini hujjat nomlari orqali tekshiradi. Ilgari guard markerga tayangan, holbuki marker va ledger holati birga tekshirilishi kerak. Izolyatsiyalangan Firestore emulatorida yangi guard ikkala adapterdan o‘tdi. Lokal unit **577/577**, typecheck o‘tdi, lint **0 xato, 4 mavjud ogohlantirish**. Production dependency audit **0 ta topilma**. [Reader](backend/production-fiscal-backup.mjs) · [Writer](backend/firestore-rest.mjs) · [d87b086](https://github.com/anvarjonaxtamov70/optovik-n99/commit/d87b086f0d271a11dbbc8c6e9658b30a2a6d2821) · [PR #85 va CI](https://github.com/anvarjonaxtamov70/optovik-n99/pull/85/checks) |
 | SDK mosligi va native runtime | #85 ning birinchi mobil CI tekshiruvida Expo SDK 58.1.2 React Native 0.88.2 talab qildi. Expo installer orqali shu patch versiya locklandi. Candidate app/runtime 1.0.1, Android versionCode 3. Mijoz relizi bosqichida shu runtime uchun yangi signed binary sinovdan o‘tadi. [CI xatosi](https://github.com/anvarjonaxtamov70/optovik-n99/actions/runs/48393669139/job/148624271946) · [Reliz yozuvi](docs/PRODUCTION_RELEASE_ARTIFACTS.md) |
 
+Final fiskal import uchun yagona operator kirish nuqtasi va jonli to‘siqlar [operatsion yo‘riqnomada](docs/FINAL_FISCAL_IMPORT.md). 01–06 bandlar haqiqiy batch dalillaridan keyin yopiladi.
+
 ## Ochiq ishlar
 
 | ID | Ish va qabul mezoni | Holat va bog‘liqlik |
