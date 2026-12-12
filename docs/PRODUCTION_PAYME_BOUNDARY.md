@@ -1,0 +1,11 @@
+# Production Payme transaction boundary (not activated)
+
+This adds a separate internal Merchant API transaction capability, not a public route. The existing staging sandbox and cash-only production Worker remain unchanged. It targets only optovikn99 Firestore, rejects sandbox configuration, and requires an independently approved payment section in the active cutover marker. Merchant ID, source hash, cutover ID, payment approval ID, fiscal mode and receipt mode must match the configuration. Every transaction checks that marker before executing business logic. A marker is not by itself proof that operational approval or legacy write freeze occurred.
+
+Merchant operations are limited to order, inventory and payment ledger paths, with read-only statement queries confined to the ledger. Order writes must be Payme orders; ledger ID must match the document ID. The existing Payme service and Firestore adapter supply lifecycle validation and atomic inventory changes. This guard is not an IAM policy, caller authentication or a substitute for the domain service. The production checkout URL builder uses the official fixed checkout.paycom.uz origin and validated merchant ID, order ID, amount in tiyin and language. It is not called by the current checkout endpoint.
+
+Synthetic tests: node --test tests/production-payme-boundary.test.mjs. They exercise approval checks, denied paths, read-only statements, checkout encoding and a full reserve/perform/refund sequence using mocked Firestore responses. No live keys, network, payment, deployment or production data writes.
+
+Remaining gates: explicitly separate merchant credentials from sandbox, wire authenticated Merchant RPC and customer checkout, combine cash and Payme capabilities without disabling ordinary cash flows, confirm fiscal/receipt requirements with provider and accountant, validate index coverage, test real contention in emulator and Worker runtime, verify reconciliation/expiry and incident rollback. Do not create an active payment marker or enable any flag merely to pass tests. Live provider endpoint and credentials must remain unchanged until owner-approved cutover.
+
+Official checkout documentation: https://developer.help.paycom.uz/initsializatsiya-platezhey/otpravka-cheka-po-metodu-get/

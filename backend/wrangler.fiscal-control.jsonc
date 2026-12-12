@@ -1,0 +1,21 @@
+{
+  "name": "optovik-n99-fiscal-control",
+  "main": "production-fiscal-cloud-control.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "vars": {
+    "N99_FISCAL_CONTROL_ORIGIN": "",
+    "N99_FISCAL_REVIEWED_COMMIT": "",
+    "N99_FISCAL_EXECUTE_ACTOR_ID": "",
+    "N99_FISCAL_READBACK_ACTOR_ID": "",
+    "N99_FISCAL_GOVERNANCE": "independent",
+    "N99_FISCAL_EXECUTION_ENABLED": "disabled"
+  },
+  "durable_objects": {
+    "bindings": [{"name": "FISCAL_JOURNAL", "class_name": "FiscalCloudJournal"}]
+  },
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["FiscalCloudJournal"]}]
+}

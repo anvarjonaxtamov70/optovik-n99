@@ -8,9 +8,9 @@ import { IS_WEB, WEB_ADMIN_ONLY } from '../lib/platform';
 import { app, auth, classifyError, db, readServerJson, withTimeout, type FirebaseProblem } from '../lib/firebase';
 import { createStore, useStore } from '../lib/store';
 import { readLocal, saveLocal } from '../lib/storage';
-import { candidateRequest,usesFirestoreCandidate } from '../lib/orderBackend';
+import { candidateRequest,usesFirestoreBackend } from '../lib/orderBackend';
 import { candidateAck } from '../lib/candidateData';
-import { ownedProfile } from '../domain/customerIdentity';
+import { ownedProfile, maySignInWithoutGuest } from '../domain/customerIdentity';
 import {createProfileWriteQueue} from '../domain/profileWriteQueue';
 import { resetDeliveryDraft } from './delivery';
 
@@ -38,7 +38,7 @@ export const accountStore = createStore<AccountState>({
 let started = false;
 let pending: Promise<string> | null = null;
 let offAdmin: (() => void) | null = null;
-const scopedProfile = !IS_WEB && process.env.EXPO_PUBLIC_N99_ENV === 'staging' && app.options.projectId === 'optovik-n99-staging';
+const scopedProfile = !IS_WEB && (usesFirestoreBackend || (process.env.EXPO_PUBLIC_N99_ENV === 'staging' && app.options.projectId === 'optovik-n99-staging'));
 let profileRevision=0;
 const profileWrites=createProfileWriteQueue();
 let localDraftUid:string|null=null;
@@ -80,7 +80,7 @@ export async function startAccount() {
     }));
     if(scopedProfile&&changed&&user)void hydrateOwnedProfile(user.uid);
     if (user && !user.isAnonymous) {
-      if(usesFirestoreCandidate){
+      if(usesFirestoreBackend){
         let stopped=false;let timer:ReturnType<typeof setTimeout>|undefined;
         let running=false;
         const clear=()=>{if(timer!==undefined)clearTimeout(timer);};
@@ -119,6 +119,14 @@ export function ensureCustomer(): Promise<string> {
   return pending;
 }
 
+/** Recover existing email accounts if the anonymous provider is unavailable. Share the bootstrap lock. */
+export async function signInCustomerWithoutGuest(email:string,password:string):Promise<string>{
+ const state=accountStore.get();
+ if(IS_WEB||!usesFirestoreBackend||auth.currentUser||!maySignInWithoutGuest(state.ready,state.uid,state.problem,pending!==null))throw new Error('Account changed');
+ pending=signInWithEmailAndPassword(auth,email.trim(),password).then(result=>result.user.uid).finally(()=>{pending=null;});
+ return pending;
+}
+
 export async function saveProfile(profile: Profile, expectedUid=auth.currentUser?.uid) {
   // Capture the owner and value before entering the queue.
   const snapshot={...profile};
@@ -137,7 +145,7 @@ async function saveProfileInternal(profile:Profile,expectedUid:string|undefined)
     // Bazada bo'sh nuqta saqlanmaydi (qoidalar raqam kutadi).
     const { lat, lng, ...rest } = clean;
     const body = { ...rest, ...(lat != null && lng != null ? { lat, lng } : {}), updatedAt: Date.now() };
-    if(usesFirestoreCandidate){const {updatedAt: _updatedAt,...profileBody}=body;await candidateAck('/v1/profile/save',profileBody,uid);}
+    if(usesFirestoreBackend){const {updatedAt: _updatedAt,...profileBody}=body;await candidateAck('/v1/profile/save',profileBody,uid);}
     else await withTimeout(set(ref(db, `customers/${uid}/profile`), body), 8000).catch(() => {});
     if(auth.currentUser?.uid!==uid)throw new Error('Account changed');
     if(scopedProfile&&localDraftUid===uid)localDraftUid=null;
@@ -168,7 +176,7 @@ async function hydrateOwnedProfile(uid:string,readCache=true){
     if(cached)accountStore.set(s=>({...s,profile:readProfile(cached)}));
   }
   try{
-    const raw=usesFirestoreCandidate?(await candidateRequest<{profile:unknown}>('/v1/profile/get',{},uid)).profile:await readServerJson(`customers/${uid}/profile`,uid);
+    const raw=usesFirestoreBackend?(await candidateRequest<{profile:unknown}>('/v1/profile/get',{},uid)).profile:await readServerJson(`customers/${uid}/profile`,uid);
     if(!active()||raw===null)return;
     const clean=readProfile(raw);
     accountStore.set(s=>({...s,profile:clean}));

@@ -1,0 +1,11 @@
+# Production payment expiry (disabled until release)
+
+Reuses the existing Payme timeout and atomic reservation cancellation. Payme Business documents a 12-hour timeout from its transaction creation time (state -1, reason 4): https://developer.help.paycom.uz/metody-merchant-api/createtransaction/
+
+The scheduled Worker method is internal, not an HTTP route. It requires the production Worker and merchant credentials to be configured, a separate N99_PRODUCTION_PAYME_EXPIRY=enabled flag, and the same active cutover/payment approval checked transactionally. It also works during payment drain. The checked-in flag is disabled and no cron trigger is registered. Do not enable it merely to test.
+
+Each invocation queries at most two expired pending ledger records, rechecks each in its own guarded transaction, and uses one OAuth token with a shared 60-second wall-clock budget and existing per-operation bounds. This small batch is a conservative starting point, not a guarantee of free-tier quota compliance or throughput. Each atomic expiry restores inventory once and changes the ledger and order together. Paid, already canceled and not-yet-expired entries are not modified. A failed candidate produces an aggregate failure count and a failed invocation; no transaction/customer data is logged. Ambiguous outcomes must be reconciled from the ledger, not blindly rewritten.
+
+Before enabling a real cron: review the pendingExpiry index, test real emulator concurrency (expiry versus perform/cancel), measure actual Worker CPU/subrequest use and backlog, confirm provider reconciliation and monitoring, choose a cadence that fits quota and traffic, and verify alert delivery. A stuck inconsistent candidate can obstruct later batches and needs operator reconciliation. This change does not implement a provider statement comparison, backlog alert, or a final shutdown procedure. Production deployment, activation, real keys and writes are not part of this PR.
+
+Synthetic regression: node --test tests/production-worker.test.mjs tests/production-payme-boundary.test.mjs tests/production-transaction-guard.test.mjs. The new tests exercise the scheduled entrypoint with mocked upstreams; no real network or payment.

@@ -37,3 +37,8 @@ test('artwork accepts explicitly reviewed text and known templates only', () => 
   assert.equal(studioArtworkText({nomi:'',template:'classic'}),null);
   assert.equal(studioArtworkText(null),null);
 });
+
+test('Russian product title is independently sanitized',()=>{
+ assert.equal(normalizeStudioDraft({nomi:'Filtr',nomiRu:' Фильтр '}).nomiRu,'Фильтр');
+ assert.equal(normalizeStudioDraft({nomiRu:'x'.repeat(161)}).nomiRu,'');
+});

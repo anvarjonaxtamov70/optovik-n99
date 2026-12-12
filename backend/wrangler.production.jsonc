@@ -1,0 +1,28 @@
+{
+  "name": "optovik-n99-production",
+  "main": "production-worker.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "FIREBASE_PROJECT_ID": "optovikn99",
+    "N99_DATASET": "production",
+    "N99_FIRESTORE_CANDIDATE": "disabled",
+    "N99_PRODUCTION_AUTH": "disabled",
+    "N99_PRODUCTION_HTTP": "disabled",
+    "N99_PRODUCTION_WRITES": "disabled",
+    "N99_PAYME_MODE": "disabled",
+    "N99_SMS_ENABLED": "disabled",
+    "N99_STUDIO_ENABLED": "disabled",
+    "N99_PRODUCTION_PAYME": "disabled",
+    "N99_PRODUCTION_PAYME_AUTH_PROBE": "disabled",
+    "N99_PRODUCTION_PAYME_AUTH_PROBE_UNTIL": "",
+    "N99_PAYME_FISCAL": "disabled",
+    "N99_PAYME_RECEIPTS": "disabled",
+    "N99_PRODUCTION_PAYME_EXPIRY": "disabled",
+    "N99_PRODUCTION_MEDIA": "disabled"
+  }
+}

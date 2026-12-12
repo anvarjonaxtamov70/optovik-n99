@@ -86,7 +86,7 @@ export default function ProfileScreen() {
 
           <Group title={t('profile.sectionSettings')}>
             <ListRow icon="person-outline" title={t('profile.personal')} onPress={() => router.push('/profile-edit')} />
-            {customerIdentityEnabled?<ListRow icon="shield-checkmark-outline" title={t('identity.title')} onPress={()=>router.push('/customer-account')}/>:null}
+            {customerIdentityEnabled?<ListRow icon="shield-checkmark-outline" title={t(account.anonymous?'identity.login':'identity.title')} onPress={()=>router.push('/customer-account')}/>:null}
             <ListRow icon="language-outline" title={t('profile.language')} value={lang === 'ru' ? t('lang.ru') : t('lang.uz')} onPress={() => setLangOpen(true)} last />
           </Group>
 

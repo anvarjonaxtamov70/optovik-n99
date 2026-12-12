@@ -7,6 +7,7 @@ import Animated, { FadeIn, LinearTransition, ZoomIn, ZoomOut } from 'react-nativ
 
 import { addImages, MAX_IMAGES, moveImage } from '../../domain/products';
 import { useT, type TKey } from '../../i18n';
+import { productionMediaBuild } from '../../lib/orderBackend';
 import { haptic } from '../../lib/haptics';
 import { UploadError, uploadToImgbb, useMediaKey } from '../../state/admin';
 import { showToast } from '../../state/toast';
@@ -55,7 +56,7 @@ export function ImageManager({ images, onChange, kategoriya, error, onBusyChange
 
   const upload = async (sources: Source[]) => {
     if (!sources.length) return;
-    if (!media.key) { showToast(t('admin.product.uploadOff'), { kind: 'error' }); return; }
+    if (!media.key && !productionMediaBuild) { showToast(t('admin.product.uploadOff'), { kind: 'error' }); return; }
     const room = roomNow();
     if (room <= 0 || sources.length > room) showToast(t('admin.product.imagesLimit', { n: MAX_IMAGES }), { kind: room <= 0 ? 'error' : 'info' });
     const batch = sources.slice(0, Math.max(0, room)).map((s) => ({ ...s, id: ++seq.current }));
@@ -126,7 +127,7 @@ export function ImageManager({ images, onChange, kategoriya, error, onBusyChange
   }, []);
 
   const pick = async () => {
-    if (!media.key) { showToast(t('admin.product.uploadOff'), { kind: 'error' }); return; }
+    if (!media.key && !productionMediaBuild) { showToast(t('admin.product.uploadOff'), { kind: 'error' }); return; }
     const room = roomNow();
     if (room <= 0) { showToast(t('admin.product.imagesLimit', { n: MAX_IMAGES }), { kind: 'error' }); return; }
     if (!IS_WEB) {
@@ -191,9 +192,9 @@ export function ImageManager({ images, onChange, kategoriya, error, onBusyChange
 
       {dragging ? (
         <View style={styles.dropBanner}><Icon name="cloud-upload-outline" size={20} color={colors.primary} /><Txt variant="smallStrong" color={colors.primary}>{t('admin.product.dropHere')}</Txt></View>
-      ) : IS_WEB && media.key ? <Txt variant="tiny">{t('admin.product.dropHint')}</Txt> : null}
+      ) : IS_WEB && (media.key || productionMediaBuild) ? <Txt variant="tiny">{t('admin.product.dropHint')}</Txt> : null}
 
-      {media.ready && !media.key ? (
+      {media.ready && !media.key && !productionMediaBuild ? (
         <View style={styles.off}>
           <Txt variant="small" style={styles.flex}>{t('admin.product.uploadOff')}</Txt>
           <Button title={t('admin.product.openSettings')} size="sm" variant="secondary" full={false} onPress={() => router.push('/admin/settings')} />

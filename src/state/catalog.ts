@@ -1,6 +1,8 @@
 import { onAuthStateChanged } from 'firebase/auth';
 import { AppState } from 'react-native';
-import { usesFirestoreCandidate } from '../lib/orderBackend';
+import { accountStore, ensureCustomer } from './account';
+import { IS_WEB } from '../lib/platform';
+import { usesFirestoreBackend } from '../lib/orderBackend';
 import { CANDIDATE_CATALOG_REFRESH_MS } from '../domain/candidateBackend';
 import { candidateCatalogSnapshot } from '../lib/candidateData';
 import { subscribeCandidateRefresh } from '../lib/candidateRefresh';
@@ -63,7 +65,7 @@ export async function startCatalog() {
 
 function subscribe() {
   unsubs.forEach((u) => u());
-  if(usesFirestoreCandidate){subscribeCandidate();return;}
+  if(usesFirestoreBackend){subscribeCandidate();return;}
   const slow = setTimeout(() => {
     if (!catalogStore.get().live) catalogStore.set((s) => ({ ...s, status: s.products.length ? 'offline' : 'error' }));
   }, 12000);
@@ -97,6 +99,7 @@ function subscribe() {
 export function retryCatalog() {
   catalogStore.set((s) => ({ ...s, status: s.products.length ? s.status : 'loading' }));
   subscribe();
+  if(usesFirestoreBackend&&!IS_WEB&&!auth.currentUser&&accountStore.get().ready)void ensureCustomer().catch(()=>{});
 }
 
 export const useProducts = () => useStore(catalogStore, (s) => s.products);
@@ -133,7 +136,13 @@ function subscribeCandidate(){
  const offRefresh=subscribeCandidateRefresh(event=>{if(event.inventoryMayChange&&event.actor===auth.currentUser?.uid)invalidate();});
  const off=onAuthStateChanged(auth,()=>{if(disposed)return;catalogStore.set(s=>({...s,connected:false,status:s.products.length?'offline':'loading'}));invalidate();});
  const sub=AppState.addEventListener('change',s=>{if(s==='active'){if(running)queued=true;else void refresh();}else{generation++;queued=true;clear();catalogStore.set(v=>({...v,connected:false}));}});
- unsubs=[()=>{disposed=true;clear();off();offRefresh();sub.remove();}];
+ const accountFailure=()=>{
+  const state=accountStore.get();
+  if(!IS_WEB&&!state.uid&&state.problem)catalogStore.set(s=>({...s,connected:false,status:s.products.length?'offline':'error'}));
+ };
+ const offAccount=accountStore.subscribe(accountFailure);
+ accountFailure();
+ unsubs=[()=>{disposed=true;clear();off();offRefresh();offAccount();sub.remove();}];
  // onAuthStateChanged supplies the initial account, including restored sessions.
  // Starting here too races that callback and duplicates the first catalog read.
 }

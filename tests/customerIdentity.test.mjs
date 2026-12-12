@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validAccountEmail, validAccountPassword, maySwitchGuest, ownedProfile, maySignOutCustomer, identityErrorKey, validEmailCorrection, neutralPasswordReset } from '../src/domain/customerIdentity.ts';
+import { validAccountEmail, validAccountPassword, maySwitchGuest, ownedProfile, maySignOutCustomer, identityErrorKey, validEmailCorrection, neutralPasswordReset, customerIdentityAvailable, maySignInWithoutGuest } from '../src/domain/customerIdentity.ts';
 test('identity form validates bounded email and password without trimming passwords',()=>{
  assert.equal(validAccountEmail(' test@example.test '),true);
  for(const value of ['test','a@b','a b@example.test','x'.repeat(255)+'@a.test'])assert.equal(validAccountEmail(value),false);
@@ -51,4 +51,14 @@ test('email correction validates a distinct destination and maps reauthenticatio
  assert.equal(identityErrorKey({code:'auth/requires-recent-login'},'changeEmail'),'identity.changePasswordError');
  assert.equal(identityErrorKey({code:'auth/email-already-in-use'},'changeEmail'),'identity.linkConflict');
  assert.equal(maySignOutCustomer(false,null),false);
+});
+
+test('native customer identity is enabled for staging and explicitly approved production only',()=>{
+ assert.equal(customerIdentityAvailable(false,'staging','optovik-n99-staging',false),true);
+ assert.equal(customerIdentityAvailable(false,'production','optovikn99',true),true);
+ for(const args of [[true,'production','optovikn99',true],[true,'staging','optovik-n99-staging',false],[false,'production','optovikn99',false],[false,'production','optovik-n99-staging',true],[false,'staging','optovikn99',false],[false,undefined,'optovikn99',false]])assert.equal(customerIdentityAvailable(...args),false);
+});
+test('guestless recovery is forbidden for live guest, pending bootstrap, and ambiguous network failures',()=>{
+ assert.equal(maySignInWithoutGuest(true,null,'auth-disabled',false),true);
+ for(const args of [[false,null,'auth-disabled',false],[true,'guest','auth-disabled',false],[true,null,'auth-disabled',true],[true,null,'network',false],[true,null,null,false]])assert.equal(maySignInWithoutGuest(...args),false);
 });

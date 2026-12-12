@@ -1,0 +1,11 @@
+# Production read-only foundation — not a release
+
+The legacy RTDB remains authoritative. The production Firestore database is separate from the synthetic staging candidate. Do not change staging bindings or point Payme at this code.
+
+This internal module has no deployed Worker, no HTTP route, no import/mutation path and no payment support. It defaults to disabled. The preflight uses the fixed optovikn99 project and (default) database, a dedicated n99-production-reader service account and a read-only transaction. It reports booleans only. A missing shop or verified marker is expected before migration. Do not manually create a verified marker to pass the preflight.
+
+Future operator setup: grant the dedicated identity only Cloud Datastore Viewer (roles/datastore.viewer) on the production project; never Editor, Owner, or Datastore User. Review IAM and organization key policy first; the datastore OAuth scope is not itself a read-only permission. The current code supports a service-account credential supplied through a server-only secret; do not create or download a key yet. Never use a staging or existing broad Firebase admin key. Prefer short-lived credentials where supported; key rotation and revocation remain release requirements.
+
+Flags for future internal preflight: FIREBASE_PROJECT_ID=optovikn99, N99_DATASET=production, N99_PRODUCTION_READONLY=enabled, N99_FIRESTORE_CANDIDATE=disabled, N99_PAYME_MODE=disabled. Credential secret N99_PRODUCTION_READER_SERVICE_ACCOUNT. These flags do not activate any deployed service.
+
+Before a production import: independently recoverable Auth backup including applicable password hash parameters, independent encrypted RTDB/key copies, fresh source snapshot during a maintenance window, reviewed exclusions and inventory/order reconciliation, create-only import and exact readback, separately authorized write identity, single-authority cutover and rollback plan. Before real payments: separate production auth and write path, merchant credentials/endpoint validation, fiscal agreement, expiry/reconciliation, production contention/quotas and owner-approved live smoke test. No active traffic cutover or production writes authorized by this change.

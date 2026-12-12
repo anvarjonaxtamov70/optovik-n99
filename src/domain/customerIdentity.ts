@@ -47,3 +47,12 @@ export function neutralPasswordReset(error:unknown):boolean{
 export function validEmailCorrection(current:string|null,next:string):boolean{
  return !!current&&validAccountEmail(next)&&current.trim().toLowerCase()!==next.trim().toLowerCase();
 }
+
+/** Customer identity is available only in the native staging or approved production Firestore client. */
+export function customerIdentityAvailable(isWeb:boolean,environment:string|undefined,project:string|undefined,productionBackend:boolean):boolean {
+ return !isWeb&&((environment==='staging'&&project==='optovik-n99-staging')||(environment==='production'&&project==='optovikn99'&&productionBackend));
+}
+/** Only a completed, failed anonymous bootstrap permits login without a current guest. */
+export function maySignInWithoutGuest(ready:boolean,uid:string|null,problem:string|null,hasPending:boolean):boolean {
+ return ready&&uid===null&&problem==='auth-disabled'&&!hasPending;
+}

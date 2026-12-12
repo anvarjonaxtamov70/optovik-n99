@@ -1,15 +1,15 @@
 import { EmailAuthProvider, linkWithCredential, reauthenticateWithCredential, verifyBeforeUpdateEmail, reload, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { auth, app, readServerJson } from '../lib/firebase';
-import { usesFirestoreCandidate } from '../lib/orderBackend';
+import { auth, app, readServerJson, productionBackend } from '../lib/firebase';
+import { usesFirestoreBackend } from '../lib/orderBackend';
 import { candidateHasOrders } from '../lib/candidateData';
 import { IS_WEB } from '../lib/platform';
 import { readLocalStrict } from '../lib/storage';
-import { accountStore, replaceCustomerProfile, clearCustomerProfile } from './account';
+import { accountStore, replaceCustomerProfile, clearCustomerProfile, signInCustomerWithoutGuest } from './account';
 import { resetDeliveryDraft } from './delivery';
 import { withCustomerIdentityChange } from './orders';
-import { maySwitchGuest, maySignOutCustomer, validAccountEmail, validAccountPassword, validEmailCorrection, neutralPasswordReset } from '../domain/customerIdentity';
+import { maySwitchGuest, maySignOutCustomer, validAccountEmail, validAccountPassword, validEmailCorrection, neutralPasswordReset, customerIdentityAvailable } from '../domain/customerIdentity';
 
-export const customerIdentityEnabled=!IS_WEB&&process.env.EXPO_PUBLIC_N99_ENV==='staging'&&app.options.projectId==='optovik-n99-staging';
+export const customerIdentityEnabled=customerIdentityAvailable(IS_WEB,process.env.EXPO_PUBLIC_N99_ENV,app.options.projectId,productionBackend);
 function assertEnabled(){if(!customerIdentityEnabled)throw new Error('Unavailable');}
 function requireCredentials(email:string,password:string){
   if(!validAccountEmail(email)||!validAccountPassword(password))throw new Error('Invalid credentials');
@@ -36,10 +36,17 @@ export async function signInCustomerEmail(email:string,password:string){
   assertEnabled();requireCredentials(email,password);
   return withCustomerIdentityChange(async()=>{
     const user=auth.currentUser;
-    if(!user?.isAnonymous)throw new Error('Guest required');
+    if(!user){
+      const uid=await signInCustomerWithoutGuest(email,password);
+      resetDeliveryDraft();
+      await replaceCustomerProfile(uid);
+      publishIdentity();
+      return;
+    }
+    if(!user.isAnonymous)throw new Error('Guest required');
     const uid=user.uid;
     const pending=await readLocalStrict(`pendingOrder:${uid}`);
-    const orders=usesFirestoreCandidate?(await candidateHasOrders(uid)?{exists:true}:null):await readServerJson(`orders/${uid}`,uid);
+    const orders=usesFirestoreBackend?(await candidateHasOrders(uid)?{exists:true}:null):await readServerJson(`orders/${uid}`,uid);
     if(!maySwitchGuest(pending,orders))throw Object.assign(new Error('Guest history must be preserved'),{code:'guest-history'});
     if(auth.currentUser?.uid!==uid)throw new Error('Account changed');
     // Failed credentials must not erase the current guest profile.

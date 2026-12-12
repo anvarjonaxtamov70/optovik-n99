@@ -1,0 +1,3 @@
+# Legacy active fiscal products
+
+Read-only production catalog review showed five active indexed products without a payload `archived` field. Existing Firestore index derivation treats absent as active. Fiscal review, backup, import/rollback and scoped writer now accept a genuinely absent field or explicit false, reject malformed values and true, and preserve the original payload shape. No normalization of live data. Synthetic mixed-shape emulator rehearsal covers backup, import, rollback and preservation. No approval gates, fiscal flags, credentials, production configuration, deployments or tax mappings changed. External accountant/provider evidence is still required; draft manifests are not authorization.

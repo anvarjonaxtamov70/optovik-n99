@@ -1,9 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApps, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, getReactNativePersistence, initializeAuth, type Auth } from 'firebase/auth';
-import { connectDatabaseEmulator, getDatabase } from 'firebase/database';
+import { connectDatabaseEmulator, getDatabase, goOffline } from 'firebase/database';
 import { Platform } from 'react-native';
 import { candidateBackendEnabled, stagingAppName } from '../domain/candidateBackend';
+import { productionBackendEnabled } from '../domain/productionBackend';
 import { selectRuntimeConfig, type PublicFirebaseConfig } from '../domain/firebaseEnvironment';
 
 // Firebase web konfiguratsiyasi maxfiy emas: himoya database.rules.json qoidalarida.
@@ -21,9 +22,12 @@ const emulatorHost = process.env.EXPO_PUBLIC_FIREBASE_EMULATOR_HOST;
 const mode = process.env.EXPO_PUBLIC_N99_ENV;
 const firebaseConfig: PublicFirebaseConfig = selectRuntimeConfig(productionConfig, mode, process.env.EXPO_PUBLIC_N99_STAGING_CONFIG, emulatorHost);
 const candidate=candidateBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,mode,firebaseConfig.projectId,emulatorHost);
+export const productionBackend=productionBackendEnabled(process.env.EXPO_PUBLIC_N99_BACKEND,mode,firebaseConfig.projectId,emulatorHost,process.env.EXPO_PUBLIC_N99_PRODUCTION_CLIENT,process.env.EXPO_PUBLIC_N99_PRODUCTION_API_ORIGIN);
 const appName = emulatorHost ? 'n99-emulator' : mode === 'staging' ? stagingAppName(firebaseConfig.projectId,candidate) : '[DEFAULT]';
 export const app = getApps().find((candidate) => candidate.name === appName) ?? initializeApp(firebaseConfig, appName);
 export const db = getDatabase(app);
+// The SDK is retained only for local push IDs; never connect to the legacy store in this mode.
+if(productionBackend)goOffline(db);
 
 export const auth: Auth = (() => {
   if (Platform.OS === 'web') return getAuth(app);
@@ -64,6 +68,7 @@ export function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
 
 /** Acknowledged server reads for reconciliation; the RTDB SDK may return cached data. */
 async function serverJson(path: string, uid: string, writes?: Record<string, unknown>): Promise<unknown> {
+  if(productionBackend)throw Object.assign(Error('Legacy database disabled'),{code:'permission-denied'});
   const user = auth.currentUser;
   if (!user || user.uid !== uid) throw Object.assign(new Error('Account changed'), { code: 'permission-denied' });
   const token = await withTimeout(user.getIdToken(), 8000);
