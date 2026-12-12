@@ -58,17 +58,32 @@ async function trustedDir(path){
   if(p==='/')break;
  }
 }
-async function readBounded(path,{owner,max,privateFile=false}){
+async function inspectHostFile(path, {owner,max,privateFile=false}, consume){
  const f=await open(path,C.O_RDONLY|C.O_NOFOLLOW|C.O_NONBLOCK);
  try{
   const s=await f.stat();
   ok(s.isFile()&&s.uid===owner&&s.nlink===1&&(s.mode&(privateFile?0o077:0o022))===0&&s.size>0&&s.size<=max,'fiscal-host-file');
-  const b=Buffer.alloc(s.size+1);let n=0;
-  while(n<b.length){const r=await f.read(b,n,b.length-n,null);if(!r.bytesRead)break;n+=r.bytesRead;}
+  const value=await consume(f,s.size);
   const after=await f.stat();
-  ok(n===s.size&&s.size===after.size&&s.mtimeMs===after.mtimeMs&&s.ctimeMs===after.ctimeMs,'fiscal-host-file-changed');
-  return b.subarray(0,n);
+  ok(s.size===after.size&&s.mtimeMs===after.mtimeMs&&s.ctimeMs===after.ctimeMs,'fiscal-host-file-changed');
+  return value;
  }finally{await f.close();}
+}
+function readBounded(path,options){
+ return inspectHostFile(path,options,async(f,size)=>{
+  const b=Buffer.alloc(size+1);let n=0;
+  while(n<b.length){const r=await f.read(b,n,b.length-n,null);if(!r.bytesRead)break;n+=r.bytesRead;}
+  ok(n===size,'fiscal-host-file-changed');
+  return b.subarray(0,n);
+ });
+}
+export function hashPrivateRecoveryFile(path){
+ return inspectHostFile(resolve(path),{owner:process.getuid(),max:Number.MAX_SAFE_INTEGER,privateFile:true},async(f,size)=>{
+  const digest=createHash('sha256');let count=0;
+  for await(const bytes of f.createReadStream({autoClose:false})){count+=bytes.length;ok(count<=size,'fiscal-host-file-changed');digest.update(bytes);}
+  ok(count===size,'fiscal-host-file-changed');
+  return digest.digest('hex');
+ });
 }
 const json=b=>JSON.parse(b.toString('utf8'));
 export const readPrivateHostFile=(path,max)=>readBounded(resolve(path),{owner:process.getuid(),max,privateFile:true});

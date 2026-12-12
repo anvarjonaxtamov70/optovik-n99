@@ -1,0 +1,47 @@
+# OPTOVIK N99 fiskal import operatori
+
+PR #85 bazasi `929f385d76560a1d73b34255dd41cd99bbdb36df`. Yangi kodni alohida ko‘rib chiqish va tasdiqlash kerak. Real operatsiyada intent, himoyalangan workflow, WIF va Control Worker bir xil **yangi tasdiqlangan commit**ga bog‘lanadi. PR #85 SHA yangi kodni qamrab olmaydi.
+
+Operator kirish nuqtasi `node scripts/final-fiscal-import.mjs MODE PRIVATE_BATCH_DIR PINNED_TRUST_JSON`. Quyidagi ish tartibi vakolatli operator uchun. Ushbu paketni yig‘ish jarayonida production amallari bajarilmaydi.
+
+| Tartib | Kim va qanday bajaradi | O‘tish sharti |
+| --- | --- | --- |
+| Oynani ochish | Owner maintenance doirasini tasdiqlaydi. Operator cash gateway, Worker, admin, imtiyozli akkauntlar va rejalashtirilgan joblar kabi barcha tegishli yozuvchilarni inventar qilib, tashqi tizimda freeze qiladi. | Freeze readback va in-flight yozuvlar soni nol bo‘lgan drain dalili. Freeze butun oynada saqlanadi. |
+| Tiklash va snapshot | Mavjud tasdiqlangan backup xizmati drain tugagach yangi shifrlangan to‘liq zaxirani tayyorlaydi. Operator tiklash doirasi, saqlash muddati va kalit custody’sini dalillaydi. `capture` alohida ruxsatli Reader tokenini stdin orqali olib, shu batch uchun beshta mahsulotni o‘qiydi. | Asl fayllar va digestlar mos. `reader-capture/` faqat shifrlangan snapshot va to‘liq maintenance dalili birga diskka yozilgach paydo bo‘ladi. |
+| Dalillar va readiness | `prepare` o‘nta fayl, effective IAM, katalog revisionlari, freeze, drain va ikki zaxirani tekshiradi. Owner `draft.json` ichidagi batch, intent, commit, scope, risk va readiness xabarini tekshirib imzolaydi. | Haqiqiy Owner imzosi va tashqaridan tasdiqlangan ochiq kalit. |
+| Ijro ruxsati | Owner aynan shu intent uchun alohida ijro qarorini beradi. `finalize` readiness imzosini tekshiradi va lease imzolash xabarini chiqaradi. Owner grantni ko‘rib, lease xabarini alohida imzolaydi. `verify` ikkala imzoni, vaqtni va barcha bog‘lanishlarni tekshiradi. | `verify` natijasida aniq batch va intent chiqadi. Alohida live ruxsat hamda himoyalangan muhitlar talab qilinadi. |
+| Atomar import | `stage` tekshirilgan baytlarni mavjud control plane’ga shifrlab joylaydi. PR #85 dagi himoyalangan execute job eski lease tekshiruvlari orqali bitta urinishni oladi. | Global ochiq oyna boshqa batchni ham bloklaydi. Writer so‘rovidan oldin jurnalga `PENDING`, token javobidan so‘ng haqiqiy `expiresAt` yoziladi. Faqat shundan keyin atomar yozuvga o‘tiladi. |
+| Vakolatlarni yopish | `revoke` lease’ni qaytarib oladi. Operator Worker va execute muhitini yopadi, Writer WIF va vaqtinchalik impersonation’ni olib tashlaydi, effective IAM tarqalishini va real issuance inventarini tekshiradi. `archive` asl packet va claim’ni xususiy saqlaydi. `status` doimiy jurnaldan holatni ko‘rsatadi. | Amaldagi barcha Writer tokenlarining eng kech expiry vaqti o‘tgan, freeze saqlangan. `cleanup` arxivni ochib shu claimga bog‘laydi va tasdiqlovchi fayllarning baytlarini tekshiradi. |
+| Mustaqil readback va yopish | Alohida himoyalangan Reader job ayni snapshot va asl claimdan kutilgan holatni tiklaydi, so‘ng beshta mahsulotning barcha maydonlarini hamda auditni solishtiradi. | Yopish uchun o‘qish cleanup va expiry tasdiqlangandan **keyin boshlangan** bo‘lishi kerak. `close` faqat `COMMIT_VERIFIED` yozuvi bilan `RELEASE_PERMITTED` beradi. Cash yozuvchilarini tiklash tashqi operator amali. |
+
+## Xususiy kirishlar
+
+Linux’da oddiy operator akkauntidan ishlanadi. Batch katalogi va ichki kataloglar operator nazoratida, ruxsati 0700, fayllar 0600 bo‘lsin. `PINNED_TRUST_JSON` va `N99_FINAL_SNAPSHOT_KEY_FILE` (32 baytlik fayl yo‘li) batch katalogidan tashqarida bo‘ladi. Trust faylida `operator`, `governance="single-owner-v2"`, avvaldan mustaqil pin qilingan `trustedKeys.owner` va tasdiqlangan HTTPS `origin` turadi. Maxfiy kalit, token, haqiqiy dalillar va backup xususiy saqlanadi. Admin token tarmoq amallari uchun stdin orqali beriladi. `capture` faqat oldindan berilgan qisqa muddatli Reader tokenini qabul qiladi.
+
+- PR #85 formatidagi `manifest.json` ichida apply, commit, muddat, Single Owner V2, risk qabul qilish, effective IAM va beshta mahsulot review’i bo‘ladi. `full-backup.bin` yangi shifrlangan tiklash arxividir. U oqim bo‘yicha SHA-256 bilan tekshiriladi.
+- `freeze.json` maydonlari quyidagi jadvalda. `capture` snapshotga tegishli uch maydonni natijaga o‘zi qo‘shadi. Avvaldan **ayni faol oynada** olingan tasdiqlangan snapshot bo‘lsa, `snapshot.bin` va to‘liq `evidence/maintenancePlan.bin` juftini ishlatish mumkin. Ikkala manba bir vaqtda mavjud bo‘lsa operator to‘xtaydi.
+- `evidence/NAME.bin` fayllari PR #85 ning o‘nta toifasi bo‘yicha olinadi: `iamEffectiveAccess`, `catalogClassification`, `taxStatus`, `providerFiscalContract`, `maintenancePlan`, `backupRetention`, `readbackIdentity`, `auditRetention`, `dependencyTriage`, `credentialRevocationPlan`. `capture` ishlatilganda beshinchi fayl `reader-capture/maintenancePlan.bin` ichidan olinadi. Ilgari olingan asl buxgalter va provayder hujjatlari ushbu batchga tegishli va amalda bo‘lsa ishlatiladi.
+- `prepare` → `draft.json`. Owner readiness imzosi → `readiness-signatures.json`. Asl ijro qarori → `grant.json`. `finalize` → `bundle.json`, `lease-messages.json`. Imzolangan `lease.json` tarkibi `{grant, approvals}`. Kalit va grant formati mavjud protokolda tavsiflangan. [Packet](PRODUCTION_FISCAL_PACKET.md) · [Single Owner V2](PRODUCTION_FISCAL_SINGLE_OWNER.md)
+- Har bir dalil haqiqiy tashqi manbadan olinadi. Fayl mavjudligi, baytlar mosligi va Owner imzosi tekshiriladi. Tashqi freeze, drain, to‘liq tiklash, IAM inventarining to‘liqligi va dalilning mazmuni vakolatli operator tekshiruviga bog‘liq. Tashqi holat o‘zgarsa lease darhol qaytarib olinadi va maintenance saqlanadi.
+
+| Dalil qismi | Maydonlar va ma’nosi |
+| --- | --- |
+| Oyna | `format=n99-final-window-v1`, `project=optovikn99`, `batchId` va `windowId` (32 hex), `commit` (40 hex). |
+| Kuzatuv | `frozenAt`, `drainedAt`, `inFlight`, `allWritersFrozen`, `holdUntilCloseout`. Vaqtlar Unix millisekundida. Faol yozuvlar nolga tushishi snapshot va backup boshlanishidan oldin qayd etiladi. |
+| Zaxira | `backupStartedAt`, `backupCompletedAt`, `fullBackupSha256`, `fullBackupVerified`, `keyHeldSeparately`. Snapshot uchun `snapshotStartedAt`, `snapshotCompletedAt`, `snapshotSha256`. |
+| Auth | `authRequiredForRecovery` va `authRestore`. Holatlar `separately-verified` yoki `unverified-outside-approved-fiscal-scope`. Ikkinchi holat uchun ta’sir doirasi hujjati hamda Owner imzosi kerak. Tiklash Auth’ga bog‘liq bo‘lsa, uning restore dalilisiz gate yopiq. |
+| Asl hujjatlar | `proofs` obyektida `writerInventory`, `maintenancePlan`, `freezeReadback`, `drainReadback`, `recoveryVerification`, `authRestoreScope` qiymatlari SHA-256. Har birining asl baytlari `proofs/NAME.bin` ichida. |
+
+Oldingi 18/18 Firestore hujjati restore’i Firebase Auth akkauntlari, credential yoki parol bilan qayta kirishni tekshirmagan. Fiskal snapshot ham Auth’ni tiklamaydi. `fullBackupVerified` faqat hujjatlashtirilgan tiklash doirasi haqiqatan tekshirilgach tasdiqlanadi. Auth restore holati noaniq bo‘lsa uni muvaffaqiyatli deb yozish mumkin emas.
+
+## Cleanup va hodisadan tiklanish
+
+`cleanup.json` aniq `format=n99-final-cleanup-v1`, `project`, `intentSha256`, `batchId`, `windowId`, `latestWriterExpiresAt`, `verifiedAt` ni saqlaydi. Vaqtlar UTC epoch millisekundida. `freezeStillHeld`, `executionDisabled`, `writerWifDisabled`, `impersonationRemoved`, `iamPropagationVerified`, `issuanceInventoryComplete`, `packetAndClaimArchived` kuzatilgan bo‘lishi shart. `proofs` ichida `maintenanceReadback`, `executionDisabled`, `writerWifDisabled`, `impersonationRemoved`, `effectiveAccessWithdrawn`, `issuanceInventory`, `archiveVerification` SHA-256 qiymatlari turadi. Asllari `cleanup/NAME.bin` ichiga joylanadi. `archive/` lokal shifrlangan arxiv alohida saqlash joyiga ham ko‘chirilganini operator tasdiqlaydi. Oxirgi expiry jurnal vaqtiga teng yoki undan kech bo‘lishi kerak.
+
+Urinishdan keyingi tarmoq uzilishi, jurnal xatosi, `PENDING` mint, `INDETERMINATE`, `NO_COMMIT_OBSERVED` yoki `CONFLICT` holatida freeze saqlanadi. Boshqa batch tanlash, execute jobni qayta ishga tushirish yoki avtomatik rollback taqiqlanadi. Asl claim, arxiv va alohida Reader bilan tekshirish mumkin. Erta readback incident diagnostikasi hisoblanadi. Cleanup tugagach faqat readback job yana o‘qishi mumkin. Ishonchli issuance javobi yo‘qolsa dastur expiry’ni taxmin qilmaydi va yopish vakolatini bermaydi. Bunday holat alohida Owner boshchiligidagi incident qarorini talab qiladi. Ushbu interfeysda journalni tozalash yoki majburiy ochish buyrug‘i yo‘q.
+
+PR #85 dan oldin stage qilingan V2 apply paketiga yangi dalillarni keyin qo‘shib bo‘lmaydi. Avvalgi urinish bo‘lsa asl Reader va arxiv orqali yarashtiriladi. Ochiq urinishni yangi batchga ko‘chirish mumkin emas. Nazorat jurnali yo‘qolsa freeze saqlanadi. Bo‘sh Durable Object’ni yaratib davom ettirish xavfsiz emas.
+
+## Paket sinovlari
+
+Lokal gate va operator CLI sinovi: `node --test tests/final-fiscal-window.test.mjs`. Firestore + Workerd uchun repodagi `backend/firebase.firestore.local.json`, `demo-n99-firestore` va CI’dagi Miniflare versiyasi ishlatiladi. Bo‘sh emulatorda `N99_TEST_GOVERNANCE=single-owner-v2`, `N99_TEST_FINAL_ONLY=1` va `N99_MINIFLARE_ENTRY` bilan `node --test tests/fiscal-cloud.emulator.mjs` bajariladi. Ushbu rejimdagi CLI va Firestore so‘rovlari loopback’ka yo‘naltiriladi. Xususiy dalillar hamda real identifikatorlar testga kiritilmaydi.

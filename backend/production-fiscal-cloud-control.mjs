@@ -1,6 +1,7 @@
 // The control Worker stores ciphertext and journal metadata. It has no Google credentials.
 import {Buffer} from 'node:buffer';
 import {createHash, timingSafeEqual} from 'node:crypto';
+import {verifyCleanupReceipt} from './final-fiscal-window.mjs';
 import {fiscalClaimLimit, fiscalGitHubRun, fiscalPacketLimit, githubIssuer, hex} from './production-fiscal-cloud-policy.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -8,10 +9,11 @@ const headers = {'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'}
 const reply = (status, value) => value === undefined ? new Response(null, {status, headers}) : Response.json(value, {status, headers});
 const binary = (body, extra) => new Response(body, {headers:{...headers, 'Content-Type':'application/octet-stream', ...extra}});
 const chunkSize = 1024 * 1024;
-const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET'};
-const adminActions = ['stage','revoke','packet','original','result'];
-const executeActions = ['lease','packet','claim','outcome'];
-const readbackActions = ['packet','original','result'];
+const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET', minting:'POST', issued:'POST', cleanup:'POST', readpermit:'POST', observed:'POST', close:'POST', status:'GET'};
+const windowActions = ['minting','issued','status','cleanup','readpermit','observed','close'];
+const adminActions = ['stage','revoke','packet','original','result','status','cleanup','close'];
+const executeActions = ['lease','packet','claim','outcome','minting','issued'];
+const readbackActions = ['packet','original','result','readpermit','observed'];
 const outcomes = ['COMMIT_VERIFIED','STOPPED_BEFORE_WRITE','NO_COMMIT_OBSERVED','CONFLICT','INDETERMINATE'];
 
 function target(request) {
@@ -105,8 +107,56 @@ export class FiscalCloudJournal {
     batch TEXT NOT NULL, operation TEXT NOT NULL, intent TEXT NOT NULL UNIQUE, run TEXT NOT NULL,
     sha256 TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (batch, operation)
    );
+   CREATE TABLE IF NOT EXISTS final_windows (
+    intent TEXT PRIMARY KEY, run TEXT NOT NULL, mint TEXT NOT NULL DEFAULT 'NONE',
+    writerExpiry INTEGER, revokedAt INTEGER, cleanup TEXT, readRun TEXT, readStatus TEXT, closed INTEGER NOT NULL DEFAULT 0);
+   CREATE UNIQUE INDEX IF NOT EXISTS one_held_window ON final_windows(closed) WHERE closed=0;
    CREATE TABLE IF NOT EXISTS outcomes (intent TEXT PRIMARY KEY, record TEXT NOT NULL);
   `);
+ }
+
+ async windowAction(request, {action, intent, run, meta, current, one}) {
+  // Consume request bytes first. Every state check and update below then executes
+  // synchronously in the same Durable Object, including after a restart.
+  const body = ['issued','cleanup','observed'].includes(action) ? JSON.parse(await readBytes(request, 8192)) : null;
+  const row = one('SELECT * FROM final_windows WHERE intent=?', intent);
+  if (!meta.windowId || !row) return reply(409);
+  const revoked = one('SELECT revoked FROM packets WHERE intent=?', intent).revoked === 1;
+  const disabled = this.env.N99_FISCAL_EXECUTION_ENABLED === 'disabled';
+  const update = (statement, ...values) => {
+   this.sql.exec(statement, ...values, intent);
+   return reply(201);
+  };
+  if (action === 'status') return reply(200, {intentSha256:intent, batchId:meta.batchId, windowId:meta.windowId,
+   maintenance:row.closed ? 'RELEASE_PERMITTED' : 'HELD', mint:row.mint, writerExpiresAt:row.writerExpiry,
+   cleanupVerified:!!row.cleanup, readback:row.readStatus, revoked, executionDisabled:disabled, automaticRetryAllowed:false});
+  if (row.closed) return reply(409);
+  if (action === 'minting') {
+   if (row.mint !== 'NONE' || !current()?.active || row.run !== run) return reply(409);
+   return update("UPDATE final_windows SET mint='PENDING' WHERE intent=?");
+  }
+  if (action === 'issued') {
+   if (row.mint !== 'PENDING' || row.run !== run || !Number.isSafeInteger(body?.expiresAt) ||
+       body.expiresAt <= Date.now() || body.expiresAt > Date.now() + 75000) return reply(409);
+   return update("UPDATE final_windows SET mint='ISSUED', writerExpiry=? WHERE intent=?", body.expiresAt);
+  }
+  if (!revoked || !disabled || row.mint !== 'ISSUED' || row.writerExpiry > Date.now()) return reply(409);
+  if (action === 'cleanup') {
+   if (row.cleanup || !row.revokedAt || body?.verifiedAt < row.revokedAt) return reply(409);
+   verifyCleanupReceipt(body, {intentSha256:intent, batchId:meta.batchId, windowId:meta.windowId,
+    writerExpiresAt:row.writerExpiry, now:Date.now()});
+   return update('UPDATE final_windows SET cleanup=? WHERE intent=?', JSON.stringify(body));
+  }
+  if (!row.cleanup) return reply(409);
+  if (action === 'readpermit') return update('UPDATE final_windows SET readRun=?,readStatus=NULL WHERE intent=?', run);
+  if (action === 'observed') {
+   const claim = one('SELECT sha256 FROM attempts WHERE intent=?', intent);
+   if (row.readRun !== run || row.readStatus || claim?.sha256 !== body?.claimSha256 ||
+       !['COMMIT_VERIFIED','INDETERMINATE','CONFLICT','NO_COMMIT_OBSERVED'].includes(body?.status)) return reply(409);
+   return update('UPDATE final_windows SET readStatus=? WHERE intent=?', body.status);
+  }
+  if (action === 'close' && row.readStatus === 'COMMIT_VERIFIED') return update('UPDATE final_windows SET closed=1 WHERE intent=?');
+  return reply(409);
  }
 
  async fetch(request) {
@@ -128,13 +178,15 @@ export class FiscalCloudJournal {
         !hex(meta.commit, 40) || meta.commit !== this.env.N99_FISCAL_REVIEWED_COMMIT ||
         !hex(meta.leaseSha256, 64) || !hex(meta.packetSha256, 64) ||
         !Number.isSafeInteger(meta.expiresAt) || meta.expiresAt <= Date.now() || meta.expiresAt > Date.now() + 900000) return reply(400);
+    const final = meta.governance === 'single-owner-v2' && meta.operation === 'apply';
+    if (final ? !hex(meta.windowId, 32) : meta.windowId !== undefined) return reply(400);
     const bytes = await readBytes(request, fiscalPacketLimit);
     if (digest(bytes) !== meta.packetSha256 || meta.expiresAt <= Date.now()) return reply(400);
     const {batchId, operation, commit, leaseSha256, packetSha256, expiresAt} = meta;
     const staged = this.storage.transactionSync(() => {
      if (one('SELECT 1 FROM packets WHERE intent = ?', intent)) return false;
      this.sql.exec('INSERT INTO packets (intent, meta) VALUES (?, ?)', intent,
-      JSON.stringify({batchId, operation, commit, leaseSha256, packetSha256, expiresAt, bytes:bytes.length,...(meta.governance?{governance:meta.governance}:{})}));
+      JSON.stringify({batchId, operation, commit, leaseSha256, packetSha256, expiresAt, bytes:bytes.length,...(final?{windowId:meta.windowId}:{}),...(meta.governance?{governance:meta.governance}:{})}));
      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
       const part = bytes.subarray(offset, offset + chunkSize);
       this.sql.exec('INSERT INTO packet_chunks VALUES (?, ?, ?)', intent, offset / chunkSize, part.buffer.slice(part.byteOffset, part.byteOffset + part.length));
@@ -147,7 +199,10 @@ export class FiscalCloudJournal {
    if (!packet) return reply(404);
    const {meta} = packet;
    if (action === 'revoke') {
-    this.sql.exec('UPDATE packets SET revoked = 1 WHERE intent = ?', intent);
+    this.storage.transactionSync(() => {
+     this.sql.exec('UPDATE packets SET revoked = 1 WHERE intent = ?', intent);
+     this.sql.exec('UPDATE final_windows SET revokedAt=COALESCE(revokedAt,?) WHERE intent=?', Date.now(), intent);
+    });
     return reply(204);
    }
    if (action === 'lease') {
@@ -175,11 +230,16 @@ export class FiscalCloudJournal {
     const bytes = await readBytes(request, fiscalClaimLimit);
     // No async gap between checking revocation and the unique durable insert.
     if (!current()?.active) return reply(409);
-    const rows = this.sql.exec(
-     'INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING intent',
-     meta.batchId, meta.operation, intent, run, sha256, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length),
-    ).toArray();
-    return reply(rows.length ? 201 : 409);
+    const claimed = this.storage.transactionSync(() => {
+     if (one('SELECT intent FROM final_windows WHERE closed=0')) return false;
+     const inserted = this.sql.exec(
+      'INSERT INTO attempts VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING intent',
+      meta.batchId, meta.operation, intent, run, sha256, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length)
+     ).toArray().length;
+     if (inserted && meta.windowId) this.sql.exec('INSERT INTO final_windows(intent,run) VALUES (?,?)', intent, run);
+     return inserted;
+    });
+    return reply(claimed ? 201 : 409);
    }
    if (action === 'original') {
     const attempt = one('SELECT sha256, bytes FROM attempts WHERE intent = ?', intent);
@@ -198,6 +258,9 @@ export class FiscalCloudJournal {
      intent, JSON.stringify({intentSha256:intent, batchId, operation, status, writeAttempted, automaticRetryAllowed:false}),
     ).toArray();
     return reply(rows.length ? 201 : 409);
+   }
+   if (windowActions.includes(action)) {
+    return await this.windowAction(request, {action, intent, run, meta, current, one});
    }
    if (action === 'result') {
     const record = one('SELECT record FROM outcomes WHERE intent = ?', intent);

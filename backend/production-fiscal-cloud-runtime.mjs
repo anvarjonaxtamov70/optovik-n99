@@ -3,6 +3,7 @@ import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} fro
 import {fiscalDigest} from './production-fiscal-import.mjs';
 import {inspectHostInput, mintFiscalCredential, verifyHostLease} from './production-fiscal-host.mjs';
 import {fiscalEvidenceNames} from './production-fiscal-packet.mjs';
+import {verifyFinalWindow} from './final-fiscal-window.mjs';
 import {reconcileReaderAttempt} from './production-fiscal-reader-reconciliation.mjs';
 import {fiscalClaimLimit, fiscalPacketLimit, fiscalPrincipals, fiscalWifEndpoint, hex} from './production-fiscal-cloud-policy.mjs';
 
@@ -35,9 +36,15 @@ function unseal(bytes, key, purpose, intentSha256) {
  } finally {derived.fill(0);}
 }
 
+function finalWindow(input, trust, preview) {
+ if (input.intent.governance !== 'single-owner-v2' || input.intent.operation !== 'apply') return null;
+ return verifyFinalWindow(JSON.parse(trust.evidenceDocuments.maintenancePlan), {intent:input.intent, ...preview});
+}
+
 export function sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDocuments, trust, now = Date.now()}) {
  const {intent} = bundle;
- inspectHostInput({...bundle, envelope, key}, {commit:intent.commit, trustedKeys:trust.trustedKeys, evidenceDocuments, governance:trust.governance}, now);
+ const preview = inspectHostInput({...bundle, envelope, key}, {commit:intent.commit, trustedKeys:trust.trustedKeys, evidenceDocuments, governance:trust.governance}, now);
+ const window = finalWindow(bundle, {evidenceDocuments}, preview);
  const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:trust.operator, now, governance:trust.governance});
  const intentSha256 = fiscalDigest(intent);
  const evidence = Object.fromEntries(fiscalEvidenceNames.map(name => [name, evidenceDocuments[name].toString('base64')]));
@@ -46,7 +53,7 @@ export function sealCloudFiscalPacket({bundle, lease, envelope, key, evidenceDoc
  const bytes = seal(plaintext, key, 'packet', intentSha256);
  plaintext.fill(0);
  const {batchId, operation, commit} = intent;
- return {intentSha256, bytes, meta:{batchId, operation, commit, ...(trust.governance==='single-owner-v2'?{governance:trust.governance}:{}), leaseSha256:fiscalDigest(grant), packetSha256:hash(bytes), expiresAt:grant.expiresAt}};
+ return {intentSha256, bytes, meta:{batchId, operation, commit, ...(window ? {windowId:window.windowId} : {}), ...(trust.governance==='single-owner-v2'?{governance:trust.governance}:{}), leaseSha256:fiscalDigest(grant), packetSha256:hash(bytes), expiresAt:grant.expiresAt}};
 }
 
 function openCloudFiscalPacket(bytes, key, intentSha256) {
@@ -152,7 +159,9 @@ export async function loadFiscalActionsOperation({control, credentials, key, int
  const {intent} = input;
  const trust = {commit, trustedKeys:pin.trustedKeys, evidenceDocuments, governance:pin.governance};
  ok((meta.governance??'independent')===governance&&(pin.governance??'independent')===governance,'fiscal-cloud-governance');
- inspectHostInput(input, trust, clock());
+ const preview = inspectHostInput(input, trust, clock());
+ const window = finalWindow(input, trust, preview);
+ ok(window?.windowId === meta.windowId, 'final-fiscal-window-binding');
  const grant = verifyHostLease(lease, {intent, trustedKeys:trust.trustedKeys, operator:pin.operator, now:clock(), governance:pin.governance});
  const grantDigest = fiscalDigest(grant);
  ok(meta.batchId === intent.batchId && meta.operation === intent.operation &&
@@ -184,7 +193,15 @@ export async function loadFiscalActionsOperation({control, credentials, key, int
    ok(request.intentSha256 === intentSha256 && request.deadline <= grant.expiresAt &&
       (request.role === 'reader' || request.role === 'writer' && claimed), 'fiscal-cloud-credential-claim');
    await current();
-   return credentials(request);
+   if (!window || request.role !== 'writer') return credentials(request);
+   // Journal BEFORE contacting the issuer. Lost mint/receipt responses leave the freeze held.
+   ok((await control('minting', {method:'POST'})).status === 201, 'final-fiscal-minting-journal');
+   const issued = await credentials(request);
+   ok(issued?.principal === request.principal && issued.intentSha256 === intentSha256 &&
+      Number.isSafeInteger(issued.expiresAt) && issued.expiresAt >= request.deadline, 'final-fiscal-mint-binding');
+   ok((await control('issued', {method:'POST', body:JSON.stringify({expiresAt:issued.expiresAt})})).status === 201,
+      'final-fiscal-issuance-journal');
+   return issued;
   },
   async claimAttempt(request) {
    ok(request.intentSha256 === intentSha256 && request.batchId === intent.batchId && request.operation === intent.operation);
@@ -227,9 +244,23 @@ export async function reconcileFiscalActionsAttempt({control, credentials, key, 
  const claimBytes = openCloudClaim(ciphertext, expectedClaimSha256, key, intentSha256);
  const {input} = await getPacket(control, key, intentSha256);
  ok((input.intent.governance??'independent')===governance&&(JSON.parse(claimBytes).request.authorization.governance??'independent')===governance,'fiscal-cloud-governance');
+ const final = input.intent.governance === 'single-owner-v2' && input.intent.operation === 'apply';
+ // Incident reconciliation remains available before closeout. Only an observation
+ // STARTED after cleanup and expiry can release the maintenance hold.
+ let closeoutRead = false;
+ if (final) {
+  const permit = await control('readpermit', {method:'POST'});
+  ok([201,409].includes(permit.status), 'final-fiscal-read-permit');
+  closeoutRead = permit.status === 201;
+ }
  const deadline = clock() + 45000;
  const reader = await credentials({role:'reader', principal:fiscalPrincipals.reader, intentSha256, deadline});
  ok(reader?.principal === fiscalPrincipals.reader && reader.intentSha256 === intentSha256 &&
     reader.expiresAt >= deadline, 'fiscal-cloud-reader-binding');
- return reconcileReaderAttempt({claimBytes, expectedClaimSha256, envelope:input.envelope, key, token:reader.token, deadline, clock, fetcher});
+ const result = await reconcileReaderAttempt({claimBytes, expectedClaimSha256, envelope:input.envelope, key, token:reader.token, deadline, clock, fetcher});
+ if (closeoutRead) {
+  ok((await control('observed', {method:'POST', body:JSON.stringify({status:result.status, claimSha256:expectedClaimSha256})})).status === 201,
+     'final-fiscal-readback-journal');
+ }
+ return final ? {...result, maintenance:'HELD', closeoutRead} : result;
 }
