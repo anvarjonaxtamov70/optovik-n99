@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
+import {readDrainCommitReceipt} from '../backend/production-drain-readback.mjs';
 import {trackedRunner} from '../backend/production-drain.mjs';
 import {isLocalFirestoreHost,localFirestoreRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
 const host=process.env.FIRESTORE_EMULATOR_HOST;
@@ -76,6 +77,18 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  const hold2={type:'hold',windowId:'e'.repeat(32),batchId:'f'.repeat(32)};
  const before=await gate(hold2);assert.equal(before.uncertain,1);assert.equal(before.controlledDrain,false);
  await mf.dispose();mf=null;await start();
+ assert.deepEqual(await gate({type:'status'}),before);
+ const [operation]=(await gate({type:'inspect'})).unresolved;
+ const independentRead=async(url,opt)=>{
+  assert.equal(opt.headers.Authorization,'Bearer synthetic-reader');
+  assert.ok(!url.endsWith(':commit'));
+  return adapter(url,{...opt,headers:{...opt.headers,Authorization:'Bearer synthetic-writer'}});
+ };
+ const verify=record=>readDrainCommitReceipt({token:'synthetic-reader',deadline:Date.now()+30000,epoch:before.epoch,operation:record,fetcher:independentRead});
+ const observed=await verify(operation);
+ assert.equal(observed.status,'COMMIT_RECEIPT_VERIFIED');assert.equal(observed.settlementPermitted,false);
+ assert.equal((await verify({...operation,commitSha256:'0'.repeat(64)})).status,'RECEIPT_CONFLICT');
+ assert.equal((await verify({...operation,operationId:'0'.repeat(32)})).status,'NO_RECEIPT_OBSERVED');
  assert.deepEqual(await gate({type:'status'}),before);
  await assert.rejects(gate({type:'release',windowId:hold2.windowId,batchId:hold2.batchId}));
  await mf.dispose();mf=null;await start('enabled');

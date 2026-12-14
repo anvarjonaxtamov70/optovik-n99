@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {apply,applyDrainAnchor,drainClient,drainControl,trackedRunner} from '../backend/production-drain.mjs';
+import {apply,applyDrainAnchor,drainClient,drainControl,trackedRunner,appendDrainReceipt,drainReceipt,drainReceiptPath} from '../backend/production-drain.mjs';
 const w='a'.repeat(32),b='b'.repeat(32),token='c'.repeat(64),intent='d'.repeat(64);
 const epoch='f'.repeat(64);
 const commit='https://firestore.googleapis.com/v1/projects/optovikn99/databases/(default)/documents:commit';
@@ -12,7 +12,8 @@ function setup(){
  return {gate,env};
 }
 const hold={type:'hold',windowId:w,batchId:b};
-const runner=(gate,fetcher)=>trackedRunner(f=>async()=>f(commit,{method:'POST',body:'{"synthetic":true}'}),{gate,fetcher});
+const originalCommit=JSON.stringify({transaction:'synthetic',writes:[{update:{name:'projects/optovikn99/databases/(default)/documents/n99Orders/synthetic',fields:{payload:{stringValue:'{}'}}}}]});
+const runner=(gate,fetcher)=>trackedRunner(f=>async()=>f(commit,{method:'POST',body:originalCommit}),{gate,fetcher});
 test('missing journal cannot admit; provision is explicit and one time',async()=>{const {gate}=setup();await assert.rejects(gate({type:'admit',id:w}));await gate({type:'provision'});await assert.rejects(gate({type:'provision'}));});
 test('admission persists across hold and active operation must settle',async()=>{const {gate}=setup();await gate({type:'provision'});let release,entered;const started=new Promise(r=>entered=r),blocked=new Promise(r=>release=r);const run=runner(gate,async()=>{entered();await blocked;return new Response('{}');});const work=run();await started;assert.equal((await gate(hold)).trackedInFlight,1);await assert.rejects(run());release();await work;assert.equal((await gate({type:'status'})).controlledDrain,true);});
 test('transport timeout leaves an unresolved write',async()=>{const {gate}=setup();await gate({type:'provision'});await assert.rejects(runner(gate,async()=>{throw Error('timeout');})());assert.equal((await gate(hold)).uncertain,1);await assert.rejects(gate({type:'release',windowId:w,batchId:b}));});
@@ -107,4 +108,20 @@ test('epoch mismatch rejects existing journal state',async()=>{
  let value;const storage={transaction:fn=>fn({get:async()=>value,put:async(_,v)=>{value=v;}})};
  await apply(storage,{type:'provision'},epoch);
  await assert.rejects(apply(storage,{type:'status'},intent));
+});
+
+test('receipt append is exact, create-only and cannot overwrite business writes',async()=>{
+ const receipt=drainReceipt(epoch,w,1,intent),original=JSON.parse(originalCommit);
+ const result=JSON.parse(appendDrainReceipt(originalCommit,receipt));
+ assert.deepEqual(result.writes[0],original.writes[0]);assert.equal(result.transaction,original.transaction);
+ assert.deepEqual(result.writes[1],{update:{name:'projects/optovikn99/databases/(default)/documents/'+drainReceiptPath(epoch,w,1),fields:{payload:{stringValue:JSON.stringify(receipt)}}},currentDocument:{exists:false}});
+ assert.throws(()=>appendDrainReceipt(JSON.stringify(result),receipt));
+ assert.throws(()=>appendDrainReceipt('{}',receipt));assert.throws(()=>appendDrainReceipt(JSON.stringify({...original,writes:[]}),receipt));
+});
+test('dispatched receipt matches the durable pre-dispatch digest',async()=>{
+ const {gate}=setup();await gate({type:'provision'});
+ let observed;
+ await assert.rejects(runner(gate,async(_,opt)=>{observed=JSON.parse(JSON.parse(opt.body).writes.at(-1).update.fields.payload.stringValue);throw Error('lost reply');})());
+ await gate(hold);const [record]=(await gate({type:'inspect'})).unresolved;
+ assert.deepEqual(observed,drainReceipt(epoch,record.operationId,record.attempt,record.commitSha256));
 });

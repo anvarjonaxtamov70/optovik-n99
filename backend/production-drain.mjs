@@ -113,11 +113,31 @@ export function drainClient(env){
   }catch{throw unavailable();}
  };
 }
+// The receipt is create-only and appended to the same Firestore commit, never a separate write.
+export function drainReceiptPath(epoch,operationId,attempt){
+ need(hash(epoch)&&id(operationId)&&Number.isSafeInteger(attempt)&&attempt>=1&&attempt<=4);
+ return 'n99DrainReceipts/'+epoch+'_'+operationId+'_'+attempt;
+}
+export function drainReceipt(epoch,operationId,attempt,commitSha256){
+ need(hash(commitSha256));
+ drainReceiptPath(epoch,operationId,attempt);
+ return {format:'n99-drain-commit-receipt-v1',epoch,operationId,attempt,commitSha256};
+}
+export function appendDrainReceipt(body,receipt){
+ const p=JSON.parse(body),prefix='projects/optovikn99/databases/(default)/documents/';
+ // This transport only supports the existing runner's update-only transaction envelope.
+ need(p&&typeof p.transaction==='string'&&p.transaction.length>0&&Array.isArray(p.writes)&&p.writes.length>=1&&p.writes.length<=52&&Object.keys(p).length===2);
+ need(p.writes.every(w=>w&&typeof w.update?.name==='string'&&w.update.name.startsWith(prefix)&&!w.update.name.startsWith(prefix+'n99DrainReceipts/')&&Object.keys(w).length===1));
+ const path=drainReceiptPath(receipt.epoch,receipt.operationId,receipt.attempt);
+ p.writes.push({update:{name:prefix+path,fields:{payload:{stringValue:JSON.stringify(receipt)}}},currentDocument:{exists:false}});
+ return JSON.stringify(p);
+}
 export function trackedRunner(build,{gate,fetcher}){
  return async (...args)=>{
   const id=crypto.randomUUID().replace(/-/g,'');
-  await gate({type:'admit',id});
-  let unknown=false;
+  const admitted=await gate({type:'admit',id});
+  need(hash(admitted?.epoch));
+  let unknown=false,attempt=0;
   const guarded=async(url,options)=>{
    need(typeof url==='string'&&url.startsWith(base)&&methods.has(url.slice(base.length))&&options?.method==='POST');
    if(url!==base+'commit')return fetcher(url,options);
@@ -125,9 +145,11 @@ export function trackedRunner(build,{gate,fetcher}){
    need(typeof options.body==='string'&&options.body.length>0);
    const bytes=new TextEncoder().encode(options.body);
    const commitSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+   const receipt=drainReceipt(admitted.epoch,id,attempt+1,commitSha256);
+   const body=appendDrainReceipt(options.body,receipt);
    unknown=true;
-   await gate({type:'commit-start',id,commitSha256});
-   const r=await fetcher(url,options);
+   await gate({type:'commit-start',id,commitSha256});attempt++;
+   const r=await fetcher(url,{...options,body});
    let result=r.status===200?'confirmed':null;
    if(r.status===409){
     const detail=await r.clone().json().catch(()=>null);
