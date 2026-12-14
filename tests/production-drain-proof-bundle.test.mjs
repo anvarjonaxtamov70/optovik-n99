@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareDrainProofBundle,drainProofNames} from '../backend/production-drain-proof-bundle.mjs';
+const h=(c,n)=>c.repeat(n),buf=v=>Buffer.from(JSON.stringify(v));
+const base={project:'optovikn99',reviewedCommit:h('a',40),epoch:h('b',64),batchId:h('c',32),windowId:h('d',32),checkedAt:1500,expiresAt:2000};
+const maintenance={mode:'held',epoch:base.epoch,batchId:base.batchId,windowId:base.windowId,controlledDrain:true,trackedInFlight:0,uncertain:0,committing:0};
+const abort={...base,format:'n99-drain-abort-v1',sealedAt:1000,action:'RELEASE_NEVER_STAGED_WINDOW'};
+const seal={format:'n99-abort-seal-v1',project:base.project,commit:base.reviewedCommit,batchId:base.batchId,windowId:base.windowId,sealedAt:1000,state:'SEALED_NEVER_STAGED',executionDisabled:true,releasePermitted:false};
+const sources=(kind,specific)=>Object.fromEntries(drainProofNames(kind).map(name=>[name,buf(Object.hasOwn(specific,name)?specific[name]:{syntheticTestOnly:name})]));
+const prepare=(kind,record,files)=>prepareDrainProofBundle({kind,record,readArtifact:async name=>files[name]});
+test('offline abort preparation hashes actual required proof bytes and checks the held window and seal',async()=>{
+ const files=sources('abort',{maintenanceReadback:maintenance,fiscalSeal:seal});
+ const bundle=await prepare('abort',abort,files);
+ assert.equal(bundle.liveAuthorization,false);assert.equal(bundle.manifest.artifacts.length,8);assert.match(bundle.record.evidenceSha256,/^[a-f0-9]{64}$/);
+ assert.notEqual(bundle.signingMessages.reader,bundle.signingMessages.owner);
+ const changed=await prepare('abort',abort,{...files,effectiveIam:buf({syntheticTestOnly:'changed'})});
+ assert.notEqual(bundle.record.evidenceSha256,changed.record.evidenceSha256);
+ await assert.rejects(prepare('abort',abort,{...files,effectiveIam:undefined}));
+ await assert.rejects(prepare('abort',abort,{...files,maintenanceReadback:buf({...maintenance,trackedInFlight:1})}));
+ await assert.rejects(prepare('abort',abort,{...files,fiscalSeal:buf({...seal,executionDisabled:false})}));
+ await assert.rejects(prepare('abort',{...abort,evidenceSha256:h('f',64)},files));
+});
+test('offline reconciliation binds independently read receipt to exact unresolved operation',async()=>{
+ const record={...base,format:'n99-drain-reconciliation-v1',operationId:h('e',32),attempt:1,commitSha256:h('f',64),status:'COMMIT_RECEIPT_VERIFIED',action:'SETTLE_CONFIRMED_OPERATION'};
+ const receipt={epoch:record.epoch,operationId:record.operationId,attempt:1,commitSha256:record.commitSha256,checkedAt:record.checkedAt,status:record.status,settlementPermitted:false,automaticRetryAllowed:false};
+ const inspection={...maintenance,controlledDrain:false,trackedInFlight:1,uncertain:1,unresolved:[{operationId:record.operationId,attempt:1,commitSha256:record.commitSha256,phase:'uncertain'}]};
+ const files=sources('reconciliation',{maintenanceReadback:inspection,journalInspection:inspection,receiptReadback:receipt});
+ assert.equal((await prepare('reconciliation',record,files)).manifest.artifacts.length,6);
+ await assert.rejects(prepare('reconciliation',record,{...files,receiptReadback:buf({...receipt,status:'NO_RECEIPT_OBSERVED'})}));
+ await assert.rejects(prepare('reconciliation',record,{...files,journalInspection:buf({...inspection,unresolved:[]})}));
+});

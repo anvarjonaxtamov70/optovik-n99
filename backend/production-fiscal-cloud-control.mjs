@@ -9,9 +9,9 @@ const headers = {'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'}
 const reply = (status, value) => value === undefined ? new Response(null, {status, headers}) : Response.json(value, {status, headers});
 const binary = (body, extra) => new Response(body, {headers:{...headers, 'Content-Type':'application/octet-stream', ...extra}});
 const chunkSize = 1024 * 1024;
-const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET', minting:'POST', issued:'POST', cleanup:'POST', readpermit:'POST', observed:'POST', close:'POST', status:'GET'};
+const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET', minting:'POST', issued:'POST', cleanup:'POST', readpermit:'POST', observed:'POST', close:'POST', status:'GET', abortseal:'POST', abortstatus:'GET', abortready:'GET'};
 const windowActions = ['minting','issued','status','cleanup','readpermit','observed','close'];
-const adminActions = ['stage','revoke','packet','original','result','status','cleanup','close'];
+const adminActions = ['stage','revoke','packet','original','result','status','cleanup','close','abortseal','abortstatus','abortready'];
 const executeActions = ['lease','packet','claim','outcome','minting','issued'];
 const readbackActions = ['packet','original','result','readpermit','observed'];
 const outcomes = ['COMMIT_VERIFIED','STOPPED_BEFORE_WRITE','NO_COMMIT_OBSERVED','CONFLICT','INDETERMINATE'];
@@ -112,6 +112,7 @@ export class FiscalCloudJournal {
     writerExpiry INTEGER, revokedAt INTEGER, cleanup TEXT, readRun TEXT, readStatus TEXT, closed INTEGER NOT NULL DEFAULT 0);
    CREATE UNIQUE INDEX IF NOT EXISTS one_held_window ON final_windows(closed) WHERE closed=0;
    CREATE TABLE IF NOT EXISTS outcomes (intent TEXT PRIMARY KEY, record TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS aborted_final_windows (windowId TEXT PRIMARY KEY, batchId TEXT NOT NULL UNIQUE, commitSha TEXT NOT NULL, sealedAt INTEGER NOT NULL);
   `);
  }
 
@@ -172,6 +173,40 @@ export class FiscalCloudJournal {
    return {meta, active:packet.revoked === 0 && meta.expiresAt > Date.now() && meta.commit === this.env.N99_FISCAL_REVIEWED_COMMIT};
   };
   try {
+   // The abort seal is a permanent negative admission record, not a release receipt.
+   // The 64-hex route key is batchId || windowId, NOT an execution intent.
+   if (['abortseal','abortstatus','abortready'].includes(action)) {
+    if (actor !== 'admin' || this.env.N99_FISCAL_GOVERNANCE !== 'single-owner-v2') return reply(403);
+    const batchId=intent.slice(0,32), windowId=intent.slice(32);
+    const receipt = row => ({format:'n99-abort-seal-v1',project:'optovikn99',batchId:row.batchId,windowId:row.windowId,
+     commit:row.commitSha,sealedAt:row.sealedAt,state:'SEALED_NEVER_STAGED',
+     executionDisabled:this.env.N99_FISCAL_EXECUTION_ENABLED==='disabled',releasePermitted:false});
+    const exact = () => one('SELECT * FROM aborted_final_windows WHERE batchId=? AND windowId=?',batchId,windowId);
+    if (action === 'abortstatus') {
+     const row=exact();return row?reply(200,receipt(row)):reply(404);
+    }
+    if (action === 'abortready') {
+     const row=exact(),observedAt=Date.now();
+     if(!row||row.commitSha!==this.env.N99_FISCAL_REVIEWED_COMMIT||this.env.N99_FISCAL_EXECUTION_ENABLED!=='disabled'||
+        one('SELECT 1 FROM final_windows WHERE closed=0')||
+        one("SELECT 1 FROM packets WHERE revoked=0 AND json_extract(meta,'$.expiresAt')>?",observedAt))return reply(409);
+     return reply(200,{...receipt(row),noOpenFinalWindow:true,noActivePacket:true,observedAt});
+    }
+    const body=JSON.parse(await readBytes(request,1024));
+    if (!body || Object.keys(body).length!==3 || body.batchId!==batchId || body.windowId!==windowId ||
+        !hex(body.commit,40) || body.commit!==this.env.N99_FISCAL_REVIEWED_COMMIT) return reply(400);
+    if(this.env.N99_FISCAL_EXECUTION_ENABLED!=='disabled')return reply(409);
+    return this.storage.transactionSync(()=>{
+     const existing=exact();
+     if(existing)return existing.commitSha===body.commit?reply(200,receipt(existing)):reply(409);
+     if(one('SELECT 1 FROM aborted_final_windows WHERE batchId=? OR windowId=?',batchId,windowId) ||
+        one("SELECT 1 FROM packets WHERE json_extract(meta,'$.batchId')=? OR json_extract(meta,'$.windowId')=?",batchId,windowId) ||
+        one('SELECT 1 FROM attempts WHERE batch=?',batchId) ||
+        one('SELECT 1 FROM final_windows WHERE closed=0'))return reply(409);
+     this.sql.exec('INSERT INTO aborted_final_windows VALUES (?,?,?,?)',windowId,batchId,body.commit,Date.now());
+     return reply(201,receipt(exact()));
+    });
+   }
    if (action === 'stage') {
     const meta = JSON.parse(request.headers.get('N99-Fiscal-Meta'));
     if ((meta?.governance??'independent')!==(this.env.N99_FISCAL_GOVERNANCE??'independent')||!['independent','single-owner-v2'].includes(meta?.governance??'independent')||!hex(meta?.batchId, 32) || !['apply','rollback'].includes(meta.operation) ||
@@ -184,7 +219,8 @@ export class FiscalCloudJournal {
     if (digest(bytes) !== meta.packetSha256 || meta.expiresAt <= Date.now()) return reply(400);
     const {batchId, operation, commit, leaseSha256, packetSha256, expiresAt} = meta;
     const staged = this.storage.transactionSync(() => {
-     if (one('SELECT 1 FROM packets WHERE intent = ?', intent)) return false;
+     if (one('SELECT 1 FROM packets WHERE intent = ?', intent) ||
+         one('SELECT 1 FROM aborted_final_windows WHERE batchId=? OR windowId=?',batchId,final?meta.windowId:'')) return false;
      this.sql.exec('INSERT INTO packets (intent, meta) VALUES (?, ?)', intent,
       JSON.stringify({batchId, operation, commit, leaseSha256, packetSha256, expiresAt, bytes:bytes.length,...(final?{windowId:meta.windowId}:{}),...(meta.governance?{governance:meta.governance}:{})}));
      for (let offset = 0; offset < bytes.length; offset += chunkSize) {

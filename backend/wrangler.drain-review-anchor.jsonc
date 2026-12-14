@@ -1,0 +1,33 @@
+{
+  "name": "optovik-n99-drain-review-anchor",
+  "main": "production-drain-anchor-host.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "vars": {
+    "N99_DRAIN_EPOCH": "",
+    "N99_DRAIN_BOOTSTRAP": "disabled"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "N99_DRAIN_ANCHOR",
+        "class_name": "N99DrainAnchor"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "N99DrainAnchor"
+      ]
+    }
+  ]
+}
