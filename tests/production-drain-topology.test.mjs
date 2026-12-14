@@ -23,11 +23,11 @@ test('review configuration is isolated and fail-closed without deployment author
  for(const [key,value] of Object.entries(production.vars))assert.equal(business.vars[key],value);
  for(const key of ['N99_PRODUCTION_AUTH','N99_PRODUCTION_HTTP','N99_PRODUCTION_WRITES','N99_PAYME_MODE','N99_PRODUCTION_PAYME','N99_PRODUCTION_MEDIA','N99_PRODUCTION_PAYME_EXPIRY'])assert.equal(business.vars[key],'disabled');
  for(const key of Object.keys(business.vars))assert.doesNotMatch(key,/PRIVATE_CONTROL|RECONCILIATION|PUBLIC_KEY|CONTROL_ORIGIN/);
- assert.equal(control.vars.N99_DRAIN_PRIVATE_CONTROL,'disabled');assert.equal(control.vars.N99_DRAIN_RECONCILIATION_ENABLED,'disabled');
+ assert.equal(control.vars.N99_DRAIN_PRIVATE_CONTROL,'disabled');assert.equal(control.vars.N99_DRAIN_RECONCILIATION_ENABLED,'disabled');assert.equal(control.vars.N99_DRAIN_ABORT_RELEASE_ENABLED,'disabled');
  assert.equal(control.vars.N99_DRAIN_REVIEWED_COMMIT,'');assert.equal(control.vars.N99_DRAIN_READER_PUBLIC_KEY,'');assert.equal(control.vars.N99_DRAIN_OWNER_PUBLIC_KEY,'');
 });
 test('both workers bind exact journal and anchor owners, with no duplicate migrations',()=>{
- assert.deepEqual(business.durable_objects.bindings,[{name:'N99_DRAIN_JOURNAL',class_name:'N99DrainJournal',script_name:control.name},{name:'N99_DRAIN_ANCHOR',class_name:'N99DrainAnchor',script_name:anchor.name}]);
+ assert.deepEqual(business.durable_objects.bindings,[{name:'N99_DRAIN_JOURNAL',class_name:'N99DrainJournal',script_name:control.name}]);
  assert.deepEqual(control.durable_objects.bindings,[{name:'N99_DRAIN_JOURNAL',class_name:'N99DrainJournal'},{name:'N99_DRAIN_ANCHOR',class_name:'N99DrainAnchor',script_name:anchor.name}]);
  assert.deepEqual(anchor.durable_objects.bindings,[{name:'N99_DRAIN_ANCHOR',class_name:'N99DrainAnchor'}]);
  assert.equal(business.migrations,undefined);
@@ -38,7 +38,7 @@ test('both workers bind exact journal and anchor owners, with no duplicate migra
 test('public business gate rejects administration before touching any binding',async()=>{
  let calls=0;
  const env=new Proxy({},{get(){calls++;throw Error('unexpected binding');}});
- for(const type of ['provision','hold','inspect','status','release','reconcile','unknown'])await assert.rejects(businessDrainGate(env)({type}));
+ for(const type of ['provision','hold','inspect','status','release','reconcile','abort-release','audit','unknown'])await assert.rejects(businessDrainGate(env)({type}));
  assert.equal(calls,0);
  const req=new Request('https://internal.test/internal/n99-drain/status');
  assert.equal((await publicWorker.fetch(req,business.vars)).status,404);

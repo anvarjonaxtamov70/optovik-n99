@@ -18,7 +18,8 @@
     "N99_DRAIN_REVIEWED_COMMIT": "",
     "N99_DRAIN_READER_PUBLIC_KEY": "",
     "N99_DRAIN_OWNER_PUBLIC_KEY": "",
-    "N99_DRAIN_CONTROL_ORIGIN": ""
+    "N99_DRAIN_CONTROL_ORIGIN": "",
+    "N99_DRAIN_ABORT_RELEASE_ENABLED": "disabled"
   },
   "durable_objects": {
     "bindings": [

@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {apply,applyDrainAnchor,drainClient,drainControl,trackedRunner,appendDrainReceipt,drainReceipt,drainReceiptPath} from '../backend/production-drain.mjs';
+import {apply,applyDrainAnchor,N99DrainJournal,N99DrainAnchor,drainClient,drainControl,trackedRunner,appendDrainReceipt,drainReceipt,drainReceiptPath} from '../backend/production-drain.mjs';
 const w='a'.repeat(32),b='b'.repeat(32),token='c'.repeat(64),intent='d'.repeat(64);
 const epoch='f'.repeat(64);
 const commit='https://firestore.googleapis.com/v1/projects/optovikn99/databases/(default)/documents:commit';
 function setup(){
- let s,tail=Promise.resolve();
- const storage={transaction(fn){const r=tail.then(()=>fn({get:async()=>structuredClone(s),put:async(_,v)=>{s=structuredClone(v);}}));tail=r.catch(()=>{});return r;}};
+ let s=new Map(),tail=Promise.resolve();
+ const storage={transaction(fn){const r=tail.then(()=>fn({get:async k=>structuredClone(s.get(k)),put:async(k,v)=>{s.set(k,structuredClone(v));}}));tail=r.catch(()=>{});return r;}};
  const gate=op=>apply(storage,op,epoch);
  const env={N99_DRAIN_EPOCH:epoch,N99_DRAIN_BOOTSTRAP:'disabled',N99_DRAIN_ANCHOR:{idFromName:()=>1,get:()=>({fetch:async()=>Response.json({epoch,consumed:true})})},N99_DRAIN_ADMIN_TOKEN:token,N99_DRAIN_CONTROL_ORIGIN:'https://fiscal.example.invalid',N99_DRAIN_JOURNAL:{idFromName:()=>1,get:()=>({fetch:async(_,opt)=>{try{return Response.json(await gate(JSON.parse(opt.body)));}catch{return new Response(null,{status:409});}}})}};
  return {gate,env};
@@ -79,30 +79,34 @@ test('independent provisioning anchor is consumed once and cannot change epoch',
  assert.deepEqual(await applyDrainAnchor(storage,'status',epoch),{epoch,consumed:true});
 });
 test('lost journal does not permit reprovision while independent anchor survives',async()=>{
- let anchored,journal,dispatches=0;
- const store=getPut=>({transaction:fn=>fn({get:async()=>getPut(),put:async(_,v)=>getPut(v)})});
- const anchor=store(v=>v===undefined?anchored:(anchored=v));
- const data=store(v=>v===undefined?journal:(journal=v));
- const binding=fn=>({idFromName:()=>1,get:()=>({fetch:async(_,opt)=>{try{return Response.json(await fn(opt.body));}catch{return new Response(null,{status:409});}}})});
- const env={N99_DRAIN_EPOCH:epoch,N99_DRAIN_BOOTSTRAP:'enabled',
-  N99_DRAIN_ANCHOR:binding(op=>applyDrainAnchor(anchor,op,epoch)),
-  N99_DRAIN_JOURNAL:binding(raw=>{dispatches++;return apply(data,JSON.parse(raw),epoch);})};
+ const maps=[new Map(),new Map()];
+ const store=i=>({transaction:fn=>fn({get:async k=>structuredClone(maps[i].get(k)),put:async(k,v)=>maps[i].set(k,structuredClone(v))})});
+ const binding=object=>({idFromName:()=>1,get:()=>({fetch:(url,opt)=>object.fetch(new Request(url,opt))})});
+ const env={N99_DRAIN_EPOCH:epoch,N99_DRAIN_BOOTSTRAP:'enabled',N99_DRAIN_INTERNAL_ADMIN_TOKEN:token};
+ const anchor=new N99DrainAnchor({storage:store(0)},env),journal=new N99DrainJournal({storage:store(1)},env);
+ env.N99_DRAIN_ANCHOR=binding(anchor);env.N99_DRAIN_JOURNAL=binding(journal);
  await assert.rejects(drainClient(env)({type:'admit',id:w}));
  await drainClient(env)({type:'provision'});
  env.N99_DRAIN_BOOTSTRAP='disabled';
  await drainClient(env)({type:'admit',id:w});
- journal=undefined;await assert.rejects(drainClient(env)({type:'status'}));
+ maps[1].clear();await assert.rejects(drainClient(env)({type:'status'}));
  await assert.rejects(drainClient(env)({type:'provision'}));
  env.N99_DRAIN_BOOTSTRAP='enabled';
- const before=dispatches;await assert.rejects(drainClient(env)({type:'provision'}));assert.equal(dispatches,before);
+ await assert.rejects(drainClient(env)({type:'provision'}));
+ assert.equal(maps[1].size,0);
 });
-test('lost anchor and missing bootstrap configuration fail closed',async()=>{
- const {env}=setup();let dispatched=false;
- env.N99_DRAIN_JOURNAL={idFromName:()=>1,get:()=>({fetch:async()=>{dispatched=true;}})};
- env.N99_DRAIN_ANCHOR={idFromName:()=>1,get:()=>({fetch:async()=>new Response(null,{status:409})})};
- await assert.rejects(drainClient(env)({type:'admit',id:w}));
+test('lost anchor and missing bootstrap configuration fail closed even via raw journal',async()=>{
+ const maps=[new Map(),new Map()];
+ const store=i=>({transaction:fn=>fn({get:async k=>structuredClone(maps[i].get(k)),put:async(k,v)=>maps[i].set(k,structuredClone(v))})});
+ const binding=object=>({idFromName:()=>1,get:()=>({fetch:(url,opt)=>object.fetch(new Request(url,opt))})});
+ const env={N99_DRAIN_EPOCH:epoch,N99_DRAIN_BOOTSTRAP:'enabled',N99_DRAIN_INTERNAL_ADMIN_TOKEN:token};
+ const anchor=new N99DrainAnchor({storage:store(0)},env),journal=new N99DrainJournal({storage:store(1)},env);
+ env.N99_DRAIN_ANCHOR=binding(anchor);env.N99_DRAIN_JOURNAL=binding(journal);
+ await drainClient(env)({type:'provision'});env.N99_DRAIN_BOOTSTRAP='disabled';
+ maps[0].clear();await assert.rejects(drainClient(env)({type:'admit',id:w}));
+ const raw=await journal.fetch(new Request('https://n99-drain.internal/operation',{method:'POST',headers:{'N99-Drain-Epoch':epoch},body:JSON.stringify({type:'admit',id:w})}));assert.equal(raw.status,409);
+ env.N99_DRAIN_BOOTSTRAP='enabled';await assert.rejects(drainClient(env)({type:'provision'}));assert.equal(maps[0].size,0);
  delete env.N99_DRAIN_BOOTSTRAP;await assert.rejects(drainClient(env)({type:'provision'}));
- assert.equal(dispatched,false);
 });
 test('epoch mismatch rejects existing journal state',async()=>{
  let value;const storage={transaction:fn=>fn({get:async()=>value,put:async(_,v)=>{value=v;}})};

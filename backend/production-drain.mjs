@@ -1,7 +1,10 @@
 // Review candidate: tracks controlled business transactions; not global IAM proof.
-import {verifyDrainEvidence} from './production-drain-evidence.mjs';
+import {verifyDrainEvidence,verifyDrainAbort} from './production-drain-evidence.mjs';
 const key='n99-drain-v1';
 const reconciliationKey=operationId=>'n99-reconciliation-v1:'+operationId;
+const abortKey=windowId=>'n99-abort-release-v1:'+windowId;
+const businessOperations=new Set(['admit','commit-start','commit-result','uncertain','settled']);
+export const isDrainBusinessOperation=type=>businessOperations.has(type);
 // Draft journal schema: a pending commit is persisted before network dispatch.
 const activeRecord=r=>r&&typeof r==='object'&&!Array.isArray(r)&&['pending','committing','uncertain'].includes(r.phase)&&Number.isSafeInteger(r.attempt)&&r.attempt>=0&&r.attempt<=4&&(r.attempt===0?r.commitSha256===null:hash(r.commitSha256))&&(r.phase!=='committing'||r.attempt>0);
 const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
@@ -58,6 +61,25 @@ export async function apply(storage,op,epoch,{trust,clock=Date.now}={}){
    need(s===undefined);const next=initialState(epoch);await tx.put(key,next);return transition(next,{type:'status'}).status;
   }
   need(s?.epoch===epoch);
+  if(op.type==='abort-release'){
+   need(trust?.abortEnabled==='enabled'&&op.record&&id(op.record.windowId));
+   const current=transition(s,{type:'status'}).status;
+   need(await tx.get(abortKey(op.record.windowId))===undefined);
+   const result=await verifyDrainAbort({record:op.record,readerSignature:op.readerSignature,ownerSignature:op.ownerSignature,
+    readerPublicKey:trust.readerPublicKey,ownerPublicKey:trust.ownerPublicKey,now:clock(),seal:op.seal,
+    expected:{...current,reviewedCommit:trust.reviewedCommit}});
+   need(result.status==='ABORT_SIGNATURES_VERIFIED'&&clock()<op.record.expiresAt&&clock()-op.seal.observedAt<=10000);
+   const next=transition(s,{type:'release',windowId:op.record.windowId,batchId:op.record.batchId});
+   await tx.put(abortKey(op.record.windowId),{record:op.record,seal:op.seal,readerSignature:op.readerSignature,ownerSignature:op.ownerSignature,
+    readerPublicKey:trust.readerPublicKey,ownerPublicKey:trust.ownerPublicKey,releasedAt:clock()});
+   await tx.put(key,next.state);
+   return {...next.status,abortReleased:true,automaticRetryAllowed:false};
+  }
+  if(op.type==='audit'){
+   need(id(op.id)&&['reconciliation','abort'].includes(op.kind));
+   const audit=await tx.get(op.kind==='abort'?abortKey(op.id):reconciliationKey(op.id));
+   need(audit!==undefined);return {...transition(s,{type:'status'}).status,audit};
+  }
   if(op.type==='reconcile'){
    // No generic transition can clear an uncertain operation. Check pinned
    // identities and the exact current held journal inside this transaction.
@@ -79,6 +101,7 @@ export async function apply(storage,op,epoch,{trust,clock=Date.now}={}){
    await tx.put(key,next);
    return {...transition(next,{type:'status'}).status,reconciledOperationId:operationId,releasePermitted:false};
   }
+  if(op.type==='admit')need(id(op.id)&&await tx.get(reconciliationKey(op.id))===undefined);
   const next=transition(s,op);
   if(!['status','inspect'].includes(op.type))await tx.put(key,next.state);
   return next.status;
@@ -91,9 +114,19 @@ export class N99DrainJournal{
    need(request.method==='POST'&&new URL(request.url).href==='https://n99-drain.internal/operation');
    const raw=await request.text();need(raw.length<=4096);
    const op=JSON.parse(raw),epoch=this.env.N99_DRAIN_EPOCH;
-   need(op.type==='reconcile'||raw.length<=1024);
-   need(hash(epoch)&&(op.type==='provision'?this.env.N99_DRAIN_BOOTSTRAP==='enabled':this.env.N99_DRAIN_BOOTSTRAP==='disabled'));
-   return reply(await apply(this.storage,op,epoch,{trust:{enabled:this.env.N99_DRAIN_RECONCILIATION_ENABLED,reviewedCommit:this.env.N99_DRAIN_REVIEWED_COMMIT,readerPublicKey:this.env.N99_DRAIN_READER_PUBLIC_KEY,ownerPublicKey:this.env.N99_DRAIN_OWNER_PUBLIC_KEY}}));
+   need(['reconcile','abort-release'].includes(op.type)||raw.length<=1024);
+   // Even a direct business namespace binding must not invoke admin actions.
+   if(!isDrainBusinessOperation(op.type))need(sameSecret(request.headers.get('N99-Drain-Internal-Admin'),this.env.N99_DRAIN_INTERNAL_ADMIN_TOKEN));
+   need(hash(epoch)&&request.headers.get('N99-Drain-Epoch')===epoch&&(op.type==='provision'?this.env.N99_DRAIN_BOOTSTRAP==='enabled':this.env.N99_DRAIN_BOOTSTRAP==='disabled'));
+   // The journal host owns the anchor binding. Business clients cannot skip this check.
+   const provision=op.type==='provision';
+   if(provision)need(await this.storage.transaction(tx=>tx.get(key))===undefined);
+   const ns=this.env.N99_DRAIN_ANCHOR,anchor=ns.get(ns.idFromName('optovikn99-drain-anchor-v1'));
+   const a=await anchor.fetch('https://n99-anchor.internal/operation',{method:'POST',headers:{'N99-Drain-Epoch':epoch,...(provision?{'N99-Drain-Internal-Admin':this.env.N99_DRAIN_INTERNAL_ADMIN_TOKEN}:{})},body:provision?'consume':'status'});
+   need(a.status===200);
+   const anchored=await a.json();need(anchored.epoch===epoch&&anchored.consumed===true);
+   // Anchor consume is intentionally not replayable even if the subsequent write fails.
+   return reply(await apply(this.storage,op,epoch,{trust:{enabled:this.env.N99_DRAIN_RECONCILIATION_ENABLED,abortEnabled:this.env.N99_DRAIN_ABORT_RELEASE_ENABLED,reviewedCommit:this.env.N99_DRAIN_REVIEWED_COMMIT,readerPublicKey:this.env.N99_DRAIN_READER_PUBLIC_KEY,ownerPublicKey:this.env.N99_DRAIN_OWNER_PUBLIC_KEY}}));
   }catch{return reply({error:'drain-unavailable'},409);}
  }
 }
@@ -113,8 +146,9 @@ export class N99DrainAnchor{
  async fetch(request){
   try{
    need(request.method==='POST'&&new URL(request.url).href==='https://n99-anchor.internal/operation');
-   const op=await request.text();need(op==='consume'||op==='status');
+   const op=await request.text();need((op==='consume'||op==='status')&&request.headers.get('N99-Drain-Epoch')===this.env.N99_DRAIN_EPOCH);
    need(op==='consume'?this.env.N99_DRAIN_BOOTSTRAP==='enabled':this.env.N99_DRAIN_BOOTSTRAP==='disabled');
+   if(op==='consume')need(sameSecret(request.headers.get('N99-Drain-Internal-Admin'),this.env.N99_DRAIN_INTERNAL_ADMIN_TOKEN));
    return reply(await applyDrainAnchor(this.storage,op,this.env.N99_DRAIN_EPOCH));
   }catch{return reply({error:'drain-anchor-unavailable'},409);}
  }
@@ -124,13 +158,9 @@ export function drainClient(env){
   try{
    const epoch=env.N99_DRAIN_EPOCH,provision=op.type==='provision';
    need(hash(epoch)&&(provision?env.N99_DRAIN_BOOTSTRAP==='enabled':env.N99_DRAIN_BOOTSTRAP==='disabled'));
-   const anchor=env.N99_DRAIN_ANCHOR,anchorStub=anchor.get(anchor.idFromName('optovikn99-drain-anchor-v1'));
-   const a=await anchorStub.fetch('https://n99-anchor.internal/operation',{method:'POST',body:provision?'consume':'status'});
-   need(a.status===200);
-   const anchored=await a.json();need(anchored.epoch===epoch&&anchored.consumed===true);
-   // Consume before provisioning. Loss of the acknowledgement or journal write is intentionally not retryable.
+   const adminHeaders=!isDrainBusinessOperation(op.type)&&hash(env.N99_DRAIN_INTERNAL_ADMIN_TOKEN)?{'N99-Drain-Internal-Admin':env.N99_DRAIN_INTERNAL_ADMIN_TOKEN}:{};
    const ns=env.N99_DRAIN_JOURNAL,stub=ns.get(ns.idFromName('optovikn99-business-drain-v1'));
-   const r=await stub.fetch('https://n99-drain.internal/operation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(op)});
+   const r=await stub.fetch('https://n99-drain.internal/operation',{method:'POST',headers:{'Content-Type':'application/json','N99-Drain-Epoch':epoch,...adminHeaders},body:JSON.stringify(op)});
    need(r.status===200);const data=await r.json();
    need(data&&data.epoch===epoch&&['open','held'].includes(data.mode)&&Number.isSafeInteger(data.trackedInFlight)&&data.trackedInFlight>=0);
    return data;
@@ -208,7 +238,20 @@ export async function drainControl(request,env,{fetcher=fetch,clock=Date.now}={}
   if(action==='status'&&request.method==='GET')return reply(await gate({type:'status'}));
   if(action==='inspect'&&request.method==='GET')return reply(await gate({type:'inspect'}));
   if(request.method!=='POST')return reply({},405);
-  const raw=await request.text();need(raw.length<=(action==='reconcile'?4096:1024));const p=JSON.parse(raw);
+  const raw=await request.text();need(raw.length<=(['reconcile','abort-release'].includes(action)?4096:1024));const p=JSON.parse(raw);
+  if(action==='audit'&&id(p?.id)&&['reconciliation','abort'].includes(p.kind))return reply(await gate({type:'audit',id:p.id,kind:p.kind}));
+  if(action==='abort-release'&&p&&Object.keys(p).length===3&&p.record&&typeof p.readerSignature==='string'&&typeof p.ownerSignature==='string'){
+   need(env.N99_DRAIN_ABORT_RELEASE_ENABLED==='enabled'&&id(p.record.batchId)&&id(p.record.windowId));
+   const current=await gate({type:'status'});
+   need(current.controlledDrain&&current.epoch===p.record.epoch&&current.windowId===p.record.windowId&&current.batchId===p.record.batchId);
+   const origin=env.N99_DRAIN_CONTROL_ORIGIN,o=new URL(origin);
+   need(o.protocol==='https:'&&o.origin===origin&&!o.username&&!o.password);
+   const token=request.headers.get('N99-Fiscal-Control-Token');need(hash(token));
+   const r=await fetcher(origin+'/abortready/'+p.record.batchId+p.record.windowId,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(5000)});
+   need(r.status===200);
+   const seal=await r.json();
+   return reply(await gate({type:'abort-release',record:p.record,readerSignature:p.readerSignature,ownerSignature:p.ownerSignature,seal}));
+  }
   if(action==='reconcile'&&p&&Object.keys(p).length===3&&p.record&&typeof p.readerSignature==='string'&&typeof p.ownerSignature==='string'){
    return reply(await gate({type:'reconcile',record:p.record,readerSignature:p.readerSignature,ownerSignature:p.ownerSignature}));
   }

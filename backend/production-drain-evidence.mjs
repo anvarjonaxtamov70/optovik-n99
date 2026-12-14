@@ -24,3 +24,26 @@ export async function verifyDrainEvidence({record,readerSignature,ownerSignature
  requireValue(await verify(readerPublicKey,readerSignature,'reader')&&await verify(ownerPublicKey,ownerSignature,'owner'));
  return {status:'SIGNATURES_VERIFIED',operationId:record.operationId,commitSha256:record.commitSha256,evidenceSha256:record.evidenceSha256,settlementPermitted:false,automaticRetryAllowed:false};
 }
+
+const abortFields=['format','project','reviewedCommit','epoch','batchId','windowId','sealedAt','checkedAt','expiresAt','evidenceSha256','action'];
+export function drainAbortMessage(record){
+ requireValue(record&&typeof record==='object'&&Object.keys(record).length===abortFields.length&&abortFields.every(k=>Object.hasOwn(record,k)));
+ requireValue(record.format==='n99-drain-abort-v1'&&record.project==='optovikn99'&&record.action==='RELEASE_NEVER_STAGED_WINDOW'&&hex(record.reviewedCommit,40)&&hex(record.epoch,64)&&hex(record.batchId,32)&&hex(record.windowId,32)&&hex(record.evidenceSha256,64));
+ requireValue([record.sealedAt,record.checkedAt,record.expiresAt].every(Number.isSafeInteger)&&record.sealedAt>0&&record.checkedAt>=record.sealedAt&&record.expiresAt>record.checkedAt&&record.expiresAt-record.checkedAt<=300000);
+ return new TextEncoder().encode(JSON.stringify(abortFields.map(k=>record[k])));
+}
+export async function verifyDrainAbort({record,readerSignature,ownerSignature,readerPublicKey,ownerPublicKey,expected,seal,now=Date.now()}){
+ const message=drainAbortMessage(record);
+ requireValue(Number.isSafeInteger(now)&&record.checkedAt<=now&&now<record.expiresAt);
+ requireValue(expected?.mode==='held'&&expected.controlledDrain===true&&record.reviewedCommit===expected.reviewedCommit&&record.epoch===expected.epoch&&record.batchId===expected.batchId&&record.windowId===expected.windowId);
+ requireValue(seal?.format==='n99-abort-seal-v1'&&seal.project===record.project&&seal.batchId===record.batchId&&seal.windowId===record.windowId&&seal.commit===record.reviewedCommit&&seal.sealedAt===record.sealedAt&&seal.state==='SEALED_NEVER_STAGED'&&seal.executionDisabled===true&&seal.releasePermitted===false&&seal.noOpenFinalWindow===true&&seal.noActivePacket===true&&Number.isSafeInteger(seal.observedAt)&&seal.observedAt>=record.checkedAt&&seal.observedAt<=now&&now-seal.observedAt<=10000);
+ requireValue(hex(readerPublicKey,64)&&hex(ownerPublicKey,64)&&readerPublicKey!==ownerPublicKey&&hex(readerSignature,128)&&hex(ownerSignature,128));
+ const verify=async(key,sig,role)=>{
+  const publicKey=await crypto.subtle.importKey('raw',bytes(key),{name:'Ed25519'},false,['verify']);
+  const domain=new TextEncoder().encode('N99-DRAIN-ABORT-V1:'+role+':');
+  const signed=new Uint8Array(domain.length+message.length);signed.set(domain);signed.set(message,domain.length);
+  return crypto.subtle.verify('Ed25519',publicKey,bytes(sig),signed);
+ };
+ requireValue(await verify(readerPublicKey,readerSignature,'reader')&&await verify(ownerPublicKey,ownerSignature,'owner'));
+ return {status:'ABORT_SIGNATURES_VERIFIED',automaticRetryAllowed:false};
+}

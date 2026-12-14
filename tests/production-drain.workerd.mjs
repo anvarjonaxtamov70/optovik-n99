@@ -41,7 +41,7 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
   mf=new Miniflare(convertV4MiniflareOptions({
    modules:['fixture','production-drain','production-drain-evidence'].map(x=>({type:'ESModule',path:join(dir,x+'.mjs')})),
    compatibilityDate:'2026-11-27',durableObjects:{N99_DRAIN_JOURNAL:{className:'N99DrainJournal',useSQLite:true},N99_DRAIN_ANCHOR:{className:'N99DrainAnchor',useSQLite:true}},
-   bindings:{N99_DRAIN_EPOCH:'f'.repeat(64),N99_DRAIN_BOOTSTRAP:bootstrap,N99_DRAIN_RECONCILIATION_ENABLED:reconciliation,N99_DRAIN_REVIEWED_COMMIT:reviewedCommit,N99_DRAIN_READER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',readerKey.publicKey)),N99_DRAIN_OWNER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',ownerKey.publicKey))},
+   bindings:{N99_DRAIN_EPOCH:'f'.repeat(64),N99_DRAIN_INTERNAL_ADMIN_TOKEN:'9'.repeat(64),N99_DRAIN_BOOTSTRAP:bootstrap,N99_DRAIN_RECONCILIATION_ENABLED:reconciliation,N99_DRAIN_REVIEWED_COMMIT:reviewedCommit,N99_DRAIN_READER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',readerKey.publicKey)),N99_DRAIN_OWNER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',ownerKey.publicKey))},
    resourcePersistencePath:join(dir,'state'),outboundService(){throw Error('Unexpected external network');}
   }));await mf.ready;
  };

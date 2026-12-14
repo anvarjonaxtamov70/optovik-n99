@@ -9,9 +9,9 @@ const headers = {'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'}
 const reply = (status, value) => value === undefined ? new Response(null, {status, headers}) : Response.json(value, {status, headers});
 const binary = (body, extra) => new Response(body, {headers:{...headers, 'Content-Type':'application/octet-stream', ...extra}});
 const chunkSize = 1024 * 1024;
-const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET', minting:'POST', issued:'POST', cleanup:'POST', readpermit:'POST', observed:'POST', close:'POST', status:'GET', abortseal:'POST', abortstatus:'GET'};
+const methods = {stage:'POST', revoke:'POST', lease:'GET', packet:'GET', claim:'POST', original:'GET', outcome:'POST', result:'GET', minting:'POST', issued:'POST', cleanup:'POST', readpermit:'POST', observed:'POST', close:'POST', status:'GET', abortseal:'POST', abortstatus:'GET', abortready:'GET'};
 const windowActions = ['minting','issued','status','cleanup','readpermit','observed','close'];
-const adminActions = ['stage','revoke','packet','original','result','status','cleanup','close','abortseal','abortstatus'];
+const adminActions = ['stage','revoke','packet','original','result','status','cleanup','close','abortseal','abortstatus','abortready'];
 const executeActions = ['lease','packet','claim','outcome','minting','issued'];
 const readbackActions = ['packet','original','result','readpermit','observed'];
 const outcomes = ['COMMIT_VERIFIED','STOPPED_BEFORE_WRITE','NO_COMMIT_OBSERVED','CONFLICT','INDETERMINATE'];
@@ -175,7 +175,7 @@ export class FiscalCloudJournal {
   try {
    // The abort seal is a permanent negative admission record, not a release receipt.
    // The 64-hex route key is batchId || windowId, NOT an execution intent.
-   if (action === 'abortseal' || action === 'abortstatus') {
+   if (['abortseal','abortstatus','abortready'].includes(action)) {
     if (actor !== 'admin' || this.env.N99_FISCAL_GOVERNANCE !== 'single-owner-v2') return reply(403);
     const batchId=intent.slice(0,32), windowId=intent.slice(32);
     const receipt = row => ({format:'n99-abort-seal-v1',project:'optovikn99',batchId:row.batchId,windowId:row.windowId,
@@ -184,6 +184,13 @@ export class FiscalCloudJournal {
     const exact = () => one('SELECT * FROM aborted_final_windows WHERE batchId=? AND windowId=?',batchId,windowId);
     if (action === 'abortstatus') {
      const row=exact();return row?reply(200,receipt(row)):reply(404);
+    }
+    if (action === 'abortready') {
+     const row=exact(),observedAt=Date.now();
+     if(!row||row.commitSha!==this.env.N99_FISCAL_REVIEWED_COMMIT||this.env.N99_FISCAL_EXECUTION_ENABLED!=='disabled'||
+        one('SELECT 1 FROM final_windows WHERE closed=0')||
+        one("SELECT 1 FROM packets WHERE revoked=0 AND json_extract(meta,'$.expiresAt')>?",observedAt))return reply(409);
+     return reply(200,{...receipt(row),noOpenFinalWindow:true,noActivePacket:true,observedAt});
     }
     const body=JSON.parse(await readBytes(request,1024));
     if (!body || Object.keys(body).length!==3 || body.batchId!==batchId || body.windowId!==windowId ||

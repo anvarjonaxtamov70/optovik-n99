@@ -36,11 +36,6 @@
         "name": "N99_DRAIN_JOURNAL",
         "class_name": "N99DrainJournal",
         "script_name": "optovik-n99-drain-review-control"
-      },
-      {
-        "name": "N99_DRAIN_ANCHOR",
-        "class_name": "N99DrainAnchor",
-        "script_name": "optovik-n99-drain-review-anchor"
       }
     ]
   }
