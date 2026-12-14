@@ -208,6 +208,42 @@ test(finalOnly ? 'final fiscal import holds the window across lost outcome, rest
  const readback = (staged, control, credentials) => reconcileFiscalActionsAttempt({...staged, governance, control, credentials, fetcher:firestoreFetch});
 
  if (finalOnly) {
+  // Separate synthetic journal: cancellation must win or lose atomically against stage.
+  await start('disabled');
+  const sealedBatch='6'.repeat(32),sealedWindow='7'.repeat(32);
+  const sealBody={batchId:sealedBatch,windowId:sealedWindow,commit};
+  const abortRequest=(action,body=sealBody,token=adminToken)=>mf.dispatchFetch(origin+'/'+action+'/'+body.batchId+body.windowId,{
+   method:action==='abortstatus'?'GET':'POST',headers:{Authorization:'Bearer '+token},
+   ...(action==='abortstatus'?{}:{body:JSON.stringify(body)})});
+  const syntheticStage=(batchId,windowId,intent='a'.repeat(64))=>{
+   const bytes=Buffer.from('synthetic abort race packet');
+   const meta={governance,operation:'apply',batchId,windowId,commit,leaseSha256:'b'.repeat(64),
+    packetSha256:createHash('sha256').update(bytes).digest('hex'),expiresAt:Date.now()+60000};
+   return mf.dispatchFetch(origin+'/stage/'+intent,{method:'POST',headers:{Authorization:'Bearer '+adminToken,'N99-Fiscal-Meta':JSON.stringify(meta)},body:bytes});
+  };
+  assert.equal((await abortRequest('abortseal',sealBody,'0'.repeat(64))).status,403);
+  assert.equal((await abortRequest('abortstatus')).status,404);
+  assert.equal((await abortRequest('abortseal',{...sealBody,commit:'0'.repeat(40)})).status,400);
+  const sealed=await abortRequest('abortseal');assert.equal(sealed.status,201);
+  const receipt=await sealed.json();assert.equal(receipt.state,'SEALED_NEVER_STAGED');assert.equal(receipt.releasePermitted,false);
+  assert.deepEqual(await (await abortRequest('abortseal')).json(),receipt);
+  assert.equal((await syntheticStage(sealedBatch,sealedWindow)).status,409);
+  assert.equal((await syntheticStage(sealedBatch,'8'.repeat(32))).status,409);
+  assert.equal((await syntheticStage('9'.repeat(32),sealedWindow)).status,409);
+  assert.equal((await abortRequest('abortseal',{...sealBody,windowId:'8'.repeat(32)})).status,409);
+  const race={batchId:'8'.repeat(32),windowId:'9'.repeat(32),commit};
+  const raced=await Promise.all([abortRequest('abortseal',race),syntheticStage(race.batchId,race.windowId)]);
+  assert.deepEqual(raced.map(r=>r.status).sort(),[201,409]);
+  const stagedBatch='a'.repeat(32),stagedWindow='b'.repeat(32);
+  assert.equal((await syntheticStage(stagedBatch,stagedWindow,'c'.repeat(64))).status,201);
+  assert.equal((await abortRequest('abortseal',{batchId:stagedBatch,windowId:stagedWindow,commit})).status,409);
+  await start('disabled');
+  assert.deepEqual(await (await abortRequest('abortstatus')).json(),receipt);
+  assert.equal((await syntheticStage(sealedBatch,sealedWindow)).status,409);
+  await start();
+  assert.equal((await abortRequest('abortseal',{batchId:'d'.repeat(32),windowId:'e'.repeat(32),commit})).status,409);
+  // Do not reuse synthetic test journal for the normal final import scenario.
+  namespace++;
   await start();
   const interrupted = await prepare('apply','4'.repeat(32));
   const admin = await stage(interrupted);
