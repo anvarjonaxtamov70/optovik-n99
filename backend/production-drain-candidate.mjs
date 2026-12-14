@@ -1,7 +1,7 @@
 // Review candidate: existing production entrypoint remains unchanged.
 import {createProductionWorker} from './production-worker.mjs';
 import {drainClient,drainControl,drainPrefix} from './production-drain.mjs';
-export {N99DrainJournal} from './production-drain.mjs';
+export {N99DrainJournal,N99DrainAnchor} from './production-drain.mjs';
 const worker=createProductionWorker({drainGate:drainClient});
 export default {
  fetch(request,env){

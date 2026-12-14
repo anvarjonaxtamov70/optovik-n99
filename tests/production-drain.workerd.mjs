@@ -9,7 +9,7 @@ import {isLocalFirestoreHost,localFirestoreRunner,productionFirestoreBusinessRun
 const host=process.env.FIRESTORE_EMULATOR_HOST;
 if(!isLocalFirestoreHost(host)||!process.env.N99_MINIFLARE_ENTRY)throw Error('Disposable Firestore and Workerd required');
 const {Miniflare,convertV4MiniflareOptions}=await import(process.env.N99_MINIFLARE_ENTRY);
-const fixture="import {N99DrainJournal,drainClient} from './production-drain.mjs'; export {N99DrainJournal}; export default {async fetch(request,env){try{return Response.json(await drainClient(env)(await request.json()));}catch{return new Response(null,{status:503});}}};";
+const fixture="import {N99DrainJournal,N99DrainAnchor,drainClient} from './production-drain.mjs'; export {N99DrainJournal,N99DrainAnchor}; export default {async fetch(request,env){try{return Response.json(await drainClient(env)(await request.json()));}catch{return new Response(null,{status:503});}}};";
 const production='projects/optovikn99/',demo='projects/demo-n99-firestore/';
 const endpoint='https://firestore.googleapis.com/v1/'+production;
 const env={FIREBASE_PROJECT_ID:'optovikn99',N99_DATASET:'production',N99_FIRESTORE_CANDIDATE:'disabled',N99_PRODUCTION_AUTH:'enabled',N99_PRODUCTION_WRITES:'enabled',N99_PAYME_MODE:'disabled',N99_PRODUCTION_CUTOVER_ID:'c'.repeat(32),N99_PRODUCTION_SOURCE_SHA256:'d'.repeat(64)};
@@ -31,10 +31,11 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  t.after(async()=>{if(mf)await mf.dispose();await rm(dir,{recursive:true,force:true});});
  await writeFile(join(dir,'fixture.mjs'),fixture);
  await writeFile(join(dir,'production-drain.mjs'),await readFile(new URL('../backend/production-drain.mjs',import.meta.url)));
- const start=async()=>{
+ const start=async(bootstrap='disabled')=>{
   mf=new Miniflare(convertV4MiniflareOptions({
    modules:['fixture','production-drain'].map(x=>({type:'ESModule',path:join(dir,x+'.mjs')})),
-   compatibilityDate:'2026-11-27',durableObjects:{N99_DRAIN_JOURNAL:{className:'N99DrainJournal',useSQLite:true}},
+   compatibilityDate:'2026-11-27',durableObjects:{N99_DRAIN_JOURNAL:{className:'N99DrainJournal',useSQLite:true},N99_DRAIN_ANCHOR:{className:'N99DrainAnchor',useSQLite:true}},
+   bindings:{N99_DRAIN_EPOCH:'f'.repeat(64),N99_DRAIN_BOOTSTRAP:bootstrap},
    resourcePersistencePath:join(dir,'state'),outboundService(){throw Error('Unexpected external network');}
   }));await mf.ready;
  };
@@ -45,7 +46,11 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  };
  const tracked=(fetcher=adapter)=>trackedRunner(f=>productionFirestoreBusinessRunner({env,token:'synthetic-writer',deadline:Date.now()+30000,fetcher:f}),{gate,fetcher});
  await assert.rejects(tracked()(()=>assert.fail('Uninitialized journal admitted work')));
+ await mf.dispose();mf=null;await start('enabled');
+ await assert.rejects(gate({type:'admit',id:'0'.repeat(32)}));
  await gate({type:'provision'});
+ await mf.dispose();mf=null;await start();
+ await assert.rejects(gate({type:'provision'}));
  await local()(async tx=>{tx.set('n99Settings/dataset',marker);tx.set(path,product);});
  const hold={type:'hold',windowId:'a'.repeat(32),batchId:'b'.repeat(32)};
  let entered,release;
@@ -73,4 +78,8 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  await mf.dispose();mf=null;await start();
  assert.deepEqual(await gate({type:'status'}),before);
  await assert.rejects(gate({type:'release',windowId:hold2.windowId,batchId:hold2.batchId}));
+ await mf.dispose();mf=null;await start('enabled');
+ await assert.rejects(gate({type:'provision'}));
+ await mf.dispose();mf=null;await start();
+ assert.deepEqual(await gate({type:'status'}),before);
 });

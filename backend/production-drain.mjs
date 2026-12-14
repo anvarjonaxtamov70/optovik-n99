@@ -9,9 +9,9 @@ const unavailable=()=>Object.assign(Error('maintenance-unavailable'),{status:503
 const base='https://firestore.googleapis.com/v1/projects/optovikn99/databases/(default)/documents:';
 const methods=new Set(['beginTransaction','batchGet','runQuery','rollback','commit']);
 const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
-export const initialState=()=>({mode:'open',windowId:null,batchId:null,active:{},usedWindows:[]});
+export const initialState=epoch=>({epoch,mode:'open',windowId:null,batchId:null,active:{},usedWindows:[]});
 export function transition(state,op){
- need(state&&['open','held'].includes(state.mode)&&state.active&&typeof state.active==='object'&&!Array.isArray(state.active)&&
+ need(state&&hash(state.epoch)&&['open','held'].includes(state.mode)&&state.active&&typeof state.active==='object'&&!Array.isArray(state.active)&&
  Array.isArray(state.usedWindows)&&state.usedWindows.length<=1024&&state.usedWindows.every(id)&&new Set(state.usedWindows).size===state.usedWindows.length&&Object.keys(state.active).length<=1024&&Object.entries(state.active).every(([k,v])=>id(k)&&activeRecord(v))&&
  (state.mode==='open'?state.windowId===null&&state.batchId===null:id(state.windowId)&&id(state.batchId)));
  const s=structuredClone(state);
@@ -45,37 +45,70 @@ export function transition(state,op){
   case 'status':break;
   default:need(false);
  }
- return {state:s,status:{mode:s.mode,windowId:s.windowId,batchId:s.batchId,trackedInFlight:Object.keys(s.active).length,
+ return {state:s,status:{epoch:s.epoch,mode:s.mode,windowId:s.windowId,batchId:s.batchId,trackedInFlight:Object.keys(s.active).length,
  uncertain:Object.values(s.active).filter(x=>x.phase==='uncertain').length,committing:Object.values(s.active).filter(x=>x.phase==='committing').length,controlledDrain:s.mode==='held'&&Object.keys(s.active).length===0,...(op.type==='inspect'?{unresolved:Object.entries(s.active).map(([operationId,record])=>({operationId,...record}))}:{})}};
 }
-export async function apply(storage,op){
+export async function apply(storage,op,epoch){
+ need(hash(epoch));
  return storage.transaction(async tx=>{
   const s=await tx.get(key);
   if(op.type==='provision'){
-   need(s===undefined);const next=initialState();await tx.put(key,next);return transition(next,{type:'status'}).status;
+   need(s===undefined);const next=initialState(epoch);await tx.put(key,next);return transition(next,{type:'status'}).status;
   }
+  need(s?.epoch===epoch);
   const next=transition(s,op);
   if(!['status','inspect'].includes(op.type))await tx.put(key,next.state);
   return next.status;
  });
 }
 export class N99DrainJournal{
- constructor(state){this.storage=state.storage;}
+ constructor(state,env){this.storage=state.storage;this.env=env;}
  async fetch(request){
   try{
    need(request.method==='POST'&&new URL(request.url).href==='https://n99-drain.internal/operation');
    const raw=await request.text();need(raw.length<=1024);
-   return reply(await apply(this.storage,JSON.parse(raw)));
+   const op=JSON.parse(raw),epoch=this.env.N99_DRAIN_EPOCH;
+   need(hash(epoch)&&(op.type==='provision'?this.env.N99_DRAIN_BOOTSTRAP==='enabled':this.env.N99_DRAIN_BOOTSTRAP==='disabled'));
+   return reply(await apply(this.storage,op,epoch));
   }catch{return reply({error:'drain-unavailable'},409);}
+ }
+}
+// Separate durable namespace: a lost business journal cannot reuse an old provisioning permit.
+const anchorKey='n99-drain-anchor-v1';
+export async function applyDrainAnchor(storage,op,epoch){
+ need(hash(epoch)&&['consume','status'].includes(op));
+ return storage.transaction(async tx=>{
+  const existing=await tx.get(anchorKey);
+  if(op==='consume'){need(existing===undefined);await tx.put(anchorKey,epoch);}
+  else need(existing===epoch);
+  return {epoch,consumed:true};
+ });
+}
+export class N99DrainAnchor{
+ constructor(state,env){this.storage=state.storage;this.env=env;}
+ async fetch(request){
+  try{
+   need(request.method==='POST'&&new URL(request.url).href==='https://n99-anchor.internal/operation');
+   const op=await request.text();need(op==='consume'||op==='status');
+   need(op==='consume'?this.env.N99_DRAIN_BOOTSTRAP==='enabled':this.env.N99_DRAIN_BOOTSTRAP==='disabled');
+   return reply(await applyDrainAnchor(this.storage,op,this.env.N99_DRAIN_EPOCH));
+  }catch{return reply({error:'drain-anchor-unavailable'},409);}
  }
 }
 export function drainClient(env){
  return async op=>{
   try{
+   const epoch=env.N99_DRAIN_EPOCH,provision=op.type==='provision';
+   need(hash(epoch)&&(provision?env.N99_DRAIN_BOOTSTRAP==='enabled':env.N99_DRAIN_BOOTSTRAP==='disabled'));
+   const anchor=env.N99_DRAIN_ANCHOR,anchorStub=anchor.get(anchor.idFromName('optovikn99-drain-anchor-v1'));
+   const a=await anchorStub.fetch('https://n99-anchor.internal/operation',{method:'POST',body:provision?'consume':'status'});
+   need(a.status===200);
+   const anchored=await a.json();need(anchored.epoch===epoch&&anchored.consumed===true);
+   // Consume before provisioning. Loss of the acknowledgement or journal write is intentionally not retryable.
    const ns=env.N99_DRAIN_JOURNAL,stub=ns.get(ns.idFromName('optovikn99-business-drain-v1'));
    const r=await stub.fetch('https://n99-drain.internal/operation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(op)});
    need(r.status===200);const data=await r.json();
-   need(data&&['open','held'].includes(data.mode)&&Number.isSafeInteger(data.trackedInFlight)&&data.trackedInFlight>=0);
+   need(data&&data.epoch===epoch&&['open','held'].includes(data.mode)&&Number.isSafeInteger(data.trackedInFlight)&&data.trackedInFlight>=0);
    return data;
   }catch{throw unavailable();}
  };
