@@ -11,7 +11,7 @@ function setup(){
  return {gate,env};
 }
 const hold={type:'hold',windowId:w,batchId:b};
-const runner=(gate,fetcher)=>trackedRunner(f=>async()=>f(commit,{method:'POST'}),{gate,fetcher});
+const runner=(gate,fetcher)=>trackedRunner(f=>async()=>f(commit,{method:'POST',body:'{"synthetic":true}'}),{gate,fetcher});
 test('missing journal cannot admit; provision is explicit and one time',async()=>{const {gate}=setup();await assert.rejects(gate({type:'admit',id:w}));await gate({type:'provision'});await assert.rejects(gate({type:'provision'}));});
 test('admission persists across hold and active operation must settle',async()=>{const {gate}=setup();await gate({type:'provision'});let release,entered;const started=new Promise(r=>entered=r),blocked=new Promise(r=>release=r);const run=runner(gate,async()=>{entered();await blocked;return new Response('{}');});const work=run();await started;assert.equal((await gate(hold)).trackedInFlight,1);await assert.rejects(run());release();await work;assert.equal((await gate({type:'status'})).controlledDrain,true);});
 test('transport timeout leaves an unresolved write',async()=>{const {gate}=setup();await gate({type:'provision'});await assert.rejects(runner(gate,async()=>{throw Error('timeout');})());assert.equal((await gate(hold)).uncertain,1);await assert.rejects(gate({type:'release',windowId:w,batchId:b}));});
@@ -30,4 +30,39 @@ test('private control authenticates; release verifies exact journal; used window
  assert.equal((await gate({type:'status'})).mode,'held');
  assert.equal((await drainControl(req('release',p),env,{clock:()=>100,fetcher:async(url,opt)=>{assert.equal(url,env.N99_DRAIN_CONTROL_ORIGIN+'/status/'+intent);assert.equal(opt.redirect,'error');return Response.json(proof);}})).status,200);
  assert.equal((await gate({type:'status'})).mode,'open');await assert.rejects(gate(hold));
+});
+
+test('durable commit-start cannot be settled without matching terminal result',async()=>{
+ const {gate}=setup(),h='e'.repeat(64);
+ await gate({type:'provision'});await gate({type:'admit',id:w});
+ await gate({type:'commit-start',id:w,commitSha256:h});
+ const held=await gate(hold);assert.equal(held.committing,1);assert.equal(held.controlledDrain,false);
+ await assert.rejects(gate({type:'settled',id:w}));
+ await assert.rejects(gate({type:'commit-result',id:w,commitSha256:intent,result:'confirmed'}));
+ assert.deepEqual((await gate({type:'inspect'})).unresolved,[{operationId:w,phase:'committing',attempt:1,commitSha256:h}]);
+ await gate({type:'commit-result',id:w,commitSha256:h,result:'confirmed'});
+ await gate({type:'settled',id:w});assert.equal((await gate({type:'status'})).controlledDrain,true);
+});
+test('unconfirmed commit-start never dispatches upstream',async()=>{
+ const {gate}=setup();await gate({type:'provision'});let called=false;
+ const g=async op=>{if(op.type==='commit-start'){await gate(op);throw Error('lost acknowledgement');}return gate(op);};
+ await assert.rejects(runner(g,async()=>{called=true;return new Response('{}');})());
+ assert.equal(called,false);assert.equal((await gate(hold)).uncertain,1);
+ const [record]=(await gate({type:'inspect'})).unresolved;
+ assert.match(record.commitSha256,/^[a-f0-9]{64}$/);assert.equal(record.attempt,1);
+});
+test('lost durable commit-result leaves a blocked operation even after upstream success',async()=>{
+ const {gate}=setup();await gate({type:'provision'});
+ const g=op=>op.type==='commit-result'?Promise.reject(Error('lost result')):gate(op);
+ assert.equal((await runner(g,async()=>new Response('{}'))()).status,200);
+ const held=await gate(hold);assert.equal(held.uncertain,1);assert.equal(held.controlledDrain,false);
+ assert.equal((await gate({type:'inspect'})).unresolved[0].attempt,1);
+});
+test('inspection is private and only available during hold',async()=>{
+ const {gate,env}=setup();await gate({type:'provision'});
+ const get=auth=>new Request('https://internal.test/internal/n99-drain/inspect',{headers:{Authorization:'Bearer '+auth}});
+ assert.equal((await drainControl(get(token),env)).status,503);
+ await gate(hold);assert.equal((await drainControl(get('0'.repeat(64)),env)).status,403);
+ const response=await drainControl(get(token),env);assert.equal(response.status,200);
+ assert.deepEqual((await response.json()).unresolved,[]);
 });

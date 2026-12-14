@@ -1,5 +1,7 @@
 // Review candidate: tracks controlled business transactions; not global IAM proof.
 const key='n99-drain-v1';
+// Draft journal schema: a pending commit is persisted before network dispatch.
+const activeRecord=r=>r&&typeof r==='object'&&!Array.isArray(r)&&['pending','committing','uncertain'].includes(r.phase)&&Number.isSafeInteger(r.attempt)&&r.attempt>=0&&r.attempt<=4&&(r.attempt===0?r.commitSha256===null:hash(r.commitSha256))&&(r.phase!=='committing'||r.attempt>0);
 const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const need=v=>{if(!v)throw Error('drain-unavailable');};
@@ -10,29 +12,41 @@ const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Contro
 export const initialState=()=>({mode:'open',windowId:null,batchId:null,active:{},usedWindows:[]});
 export function transition(state,op){
  need(state&&['open','held'].includes(state.mode)&&state.active&&typeof state.active==='object'&&!Array.isArray(state.active)&&
- Array.isArray(state.usedWindows)&&state.usedWindows.length<=1024&&state.usedWindows.every(id)&&new Set(state.usedWindows).size===state.usedWindows.length&&Object.keys(state.active).length<=1024&&Object.entries(state.active).every(([k,v])=>id(k)&&['pending','uncertain'].includes(v))&&
+ Array.isArray(state.usedWindows)&&state.usedWindows.length<=1024&&state.usedWindows.every(id)&&new Set(state.usedWindows).size===state.usedWindows.length&&Object.keys(state.active).length<=1024&&Object.entries(state.active).every(([k,v])=>id(k)&&activeRecord(v))&&
  (state.mode==='open'?state.windowId===null&&state.batchId===null:id(state.windowId)&&id(state.batchId)));
  const s=structuredClone(state);
  switch(op.type){
   case 'admit':
    need(id(op.id)&&s.mode==='open'&&!Object.hasOwn(s.active,op.id)&&Object.keys(s.active).length<1024);
-   s.active[op.id]='pending';break;
+   s.active[op.id]={phase:'pending',attempt:0,commitSha256:null};break;
   case 'hold':
    need(id(op.windowId)&&id(op.batchId)&&(s.mode==='open'||s.windowId===op.windowId&&s.batchId===op.batchId));
    if(s.mode==='open'){need(!s.usedWindows.includes(op.windowId)&&s.usedWindows.length<1024);s.usedWindows.push(op.windowId);}
    s.mode='held';s.windowId=op.windowId;s.batchId=op.batchId;break;
+  case 'commit-start': {
+   const r=s.active[op.id];
+   need(id(op.id)&&r?.phase==='pending'&&r.attempt<4&&hash(op.commitSha256));
+   s.active[op.id]={phase:'committing',attempt:r.attempt+1,commitSha256:op.commitSha256};break;
+  }
+  case 'commit-result': {
+   const r=s.active[op.id];
+   need(id(op.id)&&r?.phase==='committing'&&r.commitSha256===op.commitSha256&&['confirmed','aborted'].includes(op.result));
+   r.phase='pending';break;
+  }
   case 'uncertain':
-   need(id(op.id)&&Object.hasOwn(s.active,op.id));s.active[op.id]='uncertain';break;
+   need(id(op.id)&&Object.hasOwn(s.active,op.id));s.active[op.id].phase='uncertain';break;
   case 'settled':
-   need(id(op.id)&&s.active[op.id]==='pending');delete s.active[op.id];break;
+   need(id(op.id)&&s.active[op.id]?.phase==='pending');delete s.active[op.id];break;
   case 'release':
    need(s.mode==='held'&&s.windowId===op.windowId&&s.batchId===op.batchId&&Object.keys(s.active).length===0);
    s.mode='open';s.windowId=null;s.batchId=null;break;
+  case 'inspect':
+   need(s.mode==='held');break;
   case 'status':break;
   default:need(false);
  }
  return {state:s,status:{mode:s.mode,windowId:s.windowId,batchId:s.batchId,trackedInFlight:Object.keys(s.active).length,
- uncertain:Object.values(s.active).filter(x=>x==='uncertain').length,controlledDrain:s.mode==='held'&&Object.keys(s.active).length===0}};
+ uncertain:Object.values(s.active).filter(x=>x.phase==='uncertain').length,committing:Object.values(s.active).filter(x=>x.phase==='committing').length,controlledDrain:s.mode==='held'&&Object.keys(s.active).length===0,...(op.type==='inspect'?{unresolved:Object.entries(s.active).map(([operationId,record])=>({operationId,...record}))}:{})}};
 }
 export async function apply(storage,op){
  return storage.transaction(async tx=>{
@@ -41,7 +55,7 @@ export async function apply(storage,op){
    need(s===undefined);const next=initialState();await tx.put(key,next);return transition(next,{type:'status'}).status;
   }
   const next=transition(s,op);
-  if(op.type!=='status')await tx.put(key,next.state);
+  if(!['status','inspect'].includes(op.type))await tx.put(key,next.state);
   return next.status;
  });
 }
@@ -75,12 +89,20 @@ export function trackedRunner(build,{gate,fetcher}){
    need(typeof url==='string'&&url.startsWith(base)&&methods.has(url.slice(base.length))&&options?.method==='POST');
    if(url!==base+'commit')return fetcher(url,options);
    if(unknown)throw unavailable();
+   need(typeof options.body==='string'&&options.body.length>0);
+   const bytes=new TextEncoder().encode(options.body);
+   const commitSha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
    unknown=true;
+   await gate({type:'commit-start',id,commitSha256});
    const r=await fetcher(url,options);
-   if(r.status===200)unknown=false;
-   else if(r.status===409){
+   let result=r.status===200?'confirmed':null;
+   if(r.status===409){
     const detail=await r.clone().json().catch(()=>null);
-    if(detail?.error?.status==='ABORTED')unknown=false;
+    if(detail?.error?.status==='ABORTED')result='aborted';
+   }
+   if(result){
+    try{await gate({type:'commit-result',id,commitSha256,result});unknown=false;}
+    catch{console.warn('n99-drain-commit-result-unconfirmed');}
    }
    return r;
   };
@@ -105,6 +127,7 @@ export async function drainControl(request,env,{fetcher=fetch,clock=Date.now}={}
   if(!auth?.startsWith('Bearer ')||!sameSecret(auth.slice(7),env.N99_DRAIN_ADMIN_TOKEN))return reply({},403);
   const gate=drainClient(env);
   if(action==='status'&&request.method==='GET')return reply(await gate({type:'status'}));
+  if(action==='inspect'&&request.method==='GET')return reply(await gate({type:'inspect'}));
   if(request.method!=='POST')return reply({},405);
   const raw=await request.text();need(raw.length<=1024);const p=JSON.parse(raw);
   if(action==='provision'&&p.confirm==='INITIAL_PROVISION_ONLY')return reply(await gate({type:'provision'}));
