@@ -1,4 +1,5 @@
 // Production business and Merchant API composition. Disabled until explicit cutover.
+import {trackedRunner} from './production-drain.mjs';
 import {productionIdentity,productionAuthEnabled} from './production-auth.mjs';
 import {productionFirestoreBusinessRunner,productionFirestorePaymeRunner,productionPaymeEnabled} from './firestore-rest.mjs';
 import {createPaymeHandler,PAYME_PATH} from './payme-protocol.mjs';
@@ -130,14 +131,18 @@ async function preflight(env,{fetcher,clock,diagnostic}){
 const routes=new Set(['/v1/orders','/v1/transition','/v1/abandon','/v1/catalog/list','/v1/orders/list','/v1/admin/orders/list','/v1/orders/get','/v1/admin/product','/v1/admin/note','/v1/admin/delivery','/v1/shop/get','/v1/admin/shop','/v1/account/role','/v1/profile/get','/v1/profile/save','/v1/quote','/v1/banners/list','/v1/admin/banners/list','/v1/admin/banner']);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-N99-Backend':'firestore-production','Access-Control-Allow-Origin':'*'};
 const json=(value,status=200)=>Response.json(value,{status,headers});
-export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...args),clock=Date.now,probeDiagnostic=phase=>console.info('n99-payme-auth-probe',phase)}={}){
+export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...args),clock=Date.now,probeDiagnostic=phase=>console.info('n99-payme-auth-probe',phase),drainGate=null}={}){
+ const runnerFor=(factory,env,token,deadline,onTiming)=>{
+  const build=f=>factory({env,token,deadline,fetcher:f,clock,onTiming});
+  return drainGate===null?build(fetcher):trackedRunner(build,{gate:drainGate(env),fetcher});
+ };
  const api=createFirestoreApi({
   production:true,clock,enabled:productionWorkerEnabled,
   authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),
-  runner:async(env,deadline,onTiming)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock,onTiming}),
+  runner:async(env,deadline,onTiming)=>runnerFor(productionFirestoreBusinessRunner,env,await productionWriterToken(env,deadline,{fetcher,clock}),deadline,onTiming),
   paymeEnabled:productionPaymentsConfigured,fiscalRequired:env=>productionPaymentsConfigured(env)&&env.N99_PAYME_FISCAL==='enabled'
  });
- const media=createProductionMedia({enabled:productionWorkerEnabled,clock,fetcher,authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),runner:async(env,deadline)=>productionFirestoreBusinessRunner({env,token:await productionWriterToken(env,deadline,{fetcher,clock}),deadline,fetcher,clock})});
+ const media=createProductionMedia({enabled:productionWorkerEnabled,clock,fetcher,authenticate:(request,env,deadline)=>productionIdentity(request,env,deadline,{fetcher,clock}),runner:async(env,deadline)=>runnerFor(productionFirestoreBusinessRunner,env,await productionWriterToken(env,deadline,{fetcher,clock}),deadline)});
  return {async scheduled(_event,env){
   if(!productionWorkerEnabled(env)||!productionPaymentsConfigured(env)||env.N99_PRODUCTION_PAYME_EXPIRY!=='enabled')return;
   // No public route. Keep production batches small and share a bounded sweep deadline.
@@ -147,7 +152,7 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
    const deadline=Math.min(requested,end);
    if(deadline-clock()<1500)throw Error('expiry-budget-exhausted');
    if(!token)token=await productionWriterToken(env,deadline,{fetcher,clock});
-   return productionFirestorePaymeRunner({env,token,deadline,fetcher,clock});
+   return runnerFor(productionFirestorePaymeRunner,env,token,deadline);
   }});
   console.info('production-payme-expiry',JSON.stringify(result));
   if(result.failed)throw Error('production-payme-expiry-incomplete');
@@ -184,7 +189,7 @@ export function createProductionWorker({fetcher=(...args)=>globalThis.fetch(...a
     receiptsEnabled:env.N99_PAYME_RECEIPTS==='enabled',
     service:async(method,params)=>{
      const token=await productionWriterToken(env,deadline,{fetcher,clock});
-     const run=productionFirestorePaymeRunner({env,token,deadline,fetcher,clock});
+     const run=runnerFor(productionFirestorePaymeRunner,env,token,deadline);
      return createPaymeService({atomic:firestorePaymeAtomic(run,{statement:method==='GetStatement',fiscalRequired:env.N99_PAYME_FISCAL==='enabled'}),clock})(method,params);
     }
    })(request);

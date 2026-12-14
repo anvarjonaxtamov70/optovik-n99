@@ -1,0 +1,125 @@
+// Review candidate: tracks controlled business transactions; not global IAM proof.
+const key='n99-drain-v1';
+const id=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
+const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const need=v=>{if(!v)throw Error('drain-unavailable');};
+const unavailable=()=>Object.assign(Error('maintenance-unavailable'),{status:503});
+const base='https://firestore.googleapis.com/v1/projects/optovikn99/databases/(default)/documents:';
+const methods=new Set(['beginTransaction','batchGet','runQuery','rollback','commit']);
+const reply=(body,status=200)=>Response.json(body,{status,headers:{'Cache-Control':'no-store'}});
+export const initialState=()=>({mode:'open',windowId:null,batchId:null,active:{},usedWindows:[]});
+export function transition(state,op){
+ need(state&&['open','held'].includes(state.mode)&&state.active&&typeof state.active==='object'&&!Array.isArray(state.active)&&
+ Array.isArray(state.usedWindows)&&state.usedWindows.length<=1024&&state.usedWindows.every(id)&&new Set(state.usedWindows).size===state.usedWindows.length&&Object.keys(state.active).length<=1024&&Object.entries(state.active).every(([k,v])=>id(k)&&['pending','uncertain'].includes(v))&&
+ (state.mode==='open'?state.windowId===null&&state.batchId===null:id(state.windowId)&&id(state.batchId)));
+ const s=structuredClone(state);
+ switch(op.type){
+  case 'admit':
+   need(id(op.id)&&s.mode==='open'&&!Object.hasOwn(s.active,op.id)&&Object.keys(s.active).length<1024);
+   s.active[op.id]='pending';break;
+  case 'hold':
+   need(id(op.windowId)&&id(op.batchId)&&(s.mode==='open'||s.windowId===op.windowId&&s.batchId===op.batchId));
+   if(s.mode==='open'){need(!s.usedWindows.includes(op.windowId)&&s.usedWindows.length<1024);s.usedWindows.push(op.windowId);}
+   s.mode='held';s.windowId=op.windowId;s.batchId=op.batchId;break;
+  case 'uncertain':
+   need(id(op.id)&&Object.hasOwn(s.active,op.id));s.active[op.id]='uncertain';break;
+  case 'settled':
+   need(id(op.id)&&s.active[op.id]==='pending');delete s.active[op.id];break;
+  case 'release':
+   need(s.mode==='held'&&s.windowId===op.windowId&&s.batchId===op.batchId&&Object.keys(s.active).length===0);
+   s.mode='open';s.windowId=null;s.batchId=null;break;
+  case 'status':break;
+  default:need(false);
+ }
+ return {state:s,status:{mode:s.mode,windowId:s.windowId,batchId:s.batchId,trackedInFlight:Object.keys(s.active).length,
+ uncertain:Object.values(s.active).filter(x=>x==='uncertain').length,controlledDrain:s.mode==='held'&&Object.keys(s.active).length===0}};
+}
+export async function apply(storage,op){
+ return storage.transaction(async tx=>{
+  const s=await tx.get(key);
+  if(op.type==='provision'){
+   need(s===undefined);const next=initialState();await tx.put(key,next);return transition(next,{type:'status'}).status;
+  }
+  const next=transition(s,op);
+  if(op.type!=='status')await tx.put(key,next.state);
+  return next.status;
+ });
+}
+export class N99DrainJournal{
+ constructor(state){this.storage=state.storage;}
+ async fetch(request){
+  try{
+   need(request.method==='POST'&&new URL(request.url).href==='https://n99-drain.internal/operation');
+   const raw=await request.text();need(raw.length<=1024);
+   return reply(await apply(this.storage,JSON.parse(raw)));
+  }catch{return reply({error:'drain-unavailable'},409);}
+ }
+}
+export function drainClient(env){
+ return async op=>{
+  try{
+   const ns=env.N99_DRAIN_JOURNAL,stub=ns.get(ns.idFromName('optovikn99-business-drain-v1'));
+   const r=await stub.fetch('https://n99-drain.internal/operation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(op)});
+   need(r.status===200);const data=await r.json();
+   need(data&&['open','held'].includes(data.mode)&&Number.isSafeInteger(data.trackedInFlight)&&data.trackedInFlight>=0);
+   return data;
+  }catch{throw unavailable();}
+ };
+}
+export function trackedRunner(build,{gate,fetcher}){
+ return async (...args)=>{
+  const id=crypto.randomUUID().replace(/-/g,'');
+  await gate({type:'admit',id});
+  let unknown=false;
+  const guarded=async(url,options)=>{
+   need(typeof url==='string'&&url.startsWith(base)&&methods.has(url.slice(base.length))&&options?.method==='POST');
+   if(url!==base+'commit')return fetcher(url,options);
+   if(unknown)throw unavailable();
+   unknown=true;
+   const r=await fetcher(url,options);
+   if(r.status===200)unknown=false;
+   else if(r.status===409){
+    const detail=await r.clone().json().catch(()=>null);
+    if(detail?.error?.status==='ABORTED')unknown=false;
+   }
+   return r;
+  };
+  try{return await build(guarded)(...args);}
+  finally{
+   // Preserve the real business result; a missing settlement blocks drain.
+   try{await gate({type:unknown?'uncertain':'settled',id});}
+   catch{console.warn('n99-drain-settlement-unconfirmed');}
+  }
+ };
+}
+function sameSecret(a,b){
+ if(!hash(a)||!hash(b))return false;
+ let diff=0;for(let i=0;i<64;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);return diff===0;
+}
+export const drainPrefix='/internal/n99-drain/';
+export async function drainControl(request,env,{fetcher=fetch,clock=Date.now}={}){
+ try{
+  const u=new URL(request.url),action=u.pathname.slice(drainPrefix.length);
+  if(u.origin!=='https://internal.test'||u.search||!u.pathname.startsWith(drainPrefix))return reply({},404);
+  const auth=request.headers.get('Authorization');
+  if(!auth?.startsWith('Bearer ')||!sameSecret(auth.slice(7),env.N99_DRAIN_ADMIN_TOKEN))return reply({},403);
+  const gate=drainClient(env);
+  if(action==='status'&&request.method==='GET')return reply(await gate({type:'status'}));
+  if(request.method!=='POST')return reply({},405);
+  const raw=await request.text();need(raw.length<=1024);const p=JSON.parse(raw);
+  if(action==='provision'&&p.confirm==='INITIAL_PROVISION_ONLY')return reply(await gate({type:'provision'}));
+  if(action==='hold'&&id(p.windowId)&&id(p.batchId))return reply(await gate({type:'hold',windowId:p.windowId,batchId:p.batchId}));
+  if(action==='release'&&hash(p.intentSha256)&&id(p.windowId)&&id(p.batchId)){
+   const current=await gate({type:'status'});
+   need(current.controlledDrain&&current.windowId===p.windowId&&current.batchId===p.batchId);
+   const origin=env.N99_DRAIN_CONTROL_ORIGIN, o=new URL(origin);
+   need(o.protocol==='https:'&&o.origin===origin&&!o.username&&!o.password);
+   const token=request.headers.get('N99-Fiscal-Control-Token');need(hash(token));
+   const r=await fetcher(origin+'/status/'+p.intentSha256,{method:'GET',redirect:'error',headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(5000)});
+   need(r.status===200);const j=await r.json();
+   need(j.intentSha256===p.intentSha256&&j.windowId===p.windowId&&j.batchId===p.batchId&&j.maintenance==='RELEASE_PERMITTED'&&j.readback==='COMMIT_VERIFIED'&&j.cleanupVerified===true&&j.revoked===true&&j.executionDisabled===true&&j.mint==='ISSUED'&&Number.isSafeInteger(j.writerExpiresAt)&&j.writerExpiresAt<=clock());
+   return reply(await gate({type:'release',windowId:p.windowId,batchId:p.batchId}));
+  }
+  return reply({},400);
+ }catch{return reply({error:'drain-unavailable'},503);}
+}

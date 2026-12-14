@@ -1,0 +1,74 @@
+// Synthetic Workerd + disposable Firestore. No remote requests or real data.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {trackedRunner} from '../backend/production-drain.mjs';
+import {isLocalFirestoreHost,localFirestoreRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
+const host=process.env.FIRESTORE_EMULATOR_HOST;
+if(!isLocalFirestoreHost(host)||!process.env.N99_MINIFLARE_ENTRY)throw Error('Disposable Firestore and Workerd required');
+const {Miniflare,convertV4MiniflareOptions}=await import(process.env.N99_MINIFLARE_ENTRY);
+const fixture="import {N99DrainJournal,drainClient} from './production-drain.mjs'; export {N99DrainJournal}; export default {async fetch(request,env){try{return Response.json(await drainClient(env)(await request.json()));}catch{return new Response(null,{status:503});}}};";
+const production='projects/optovikn99/',demo='projects/demo-n99-firestore/';
+const endpoint='https://firestore.googleapis.com/v1/'+production;
+const env={FIREBASE_PROJECT_ID:'optovikn99',N99_DATASET:'production',N99_FIRESTORE_CANDIDATE:'disabled',N99_PRODUCTION_AUTH:'enabled',N99_PRODUCTION_WRITES:'enabled',N99_PAYME_MODE:'disabled',N99_PRODUCTION_CUTOVER_ID:'c'.repeat(32),N99_PRODUCTION_SOURCE_SHA256:'d'.repeat(64)};
+const marker={kind:'production',version:1,state:'active',authority:'firestore',legacyWritesFrozen:true,cutoverId:env.N99_PRODUCTION_CUTOVER_ID,sourceSha256:env.N99_PRODUCTION_SOURCE_SHA256,documents:1};
+const path='n99Categories/drainfixture/products/item';
+const product={nomi:'Synthetic lamp',artikul:'SYN',birlik:'dona',revision:1,narxi:150,qoldiq:6};
+const local=()=>localFirestoreRunner({host,deadline:Date.now()+30000});
+const adapter=async(url,options)=>{
+ assert.ok(url.startsWith(endpoint));
+ assert.equal(options.headers.Authorization,'Bearer synthetic-writer');
+ const target=new URL(url).pathname.replace(production,demo);
+ const response=await fetch('http://'+host+target,{...options,redirect:'error',headers:{...options.headers,Authorization:'Bearer owner'},body:options.body.replaceAll(production,demo)});
+ return new Response((await response.text()).replaceAll(demo,production),{status:response.status});
+};
+test('real transaction is counted, concurrent freeze denies admission, ambiguous commit persists across Workerd restart',{timeout:120000},async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'n99-drain-fixture-'));let mf;
+ t.after(async()=>{if(mf)await mf.dispose();await rm(dir,{recursive:true,force:true});});
+ await writeFile(join(dir,'fixture.mjs'),fixture);
+ await writeFile(join(dir,'production-drain.mjs'),await readFile(new URL('../backend/production-drain.mjs',import.meta.url)));
+ const start=async()=>{
+  mf=new Miniflare(convertV4MiniflareOptions({
+   modules:['fixture','production-drain'].map(x=>({type:'ESModule',path:join(dir,x+'.mjs')})),
+   compatibilityDate:'2026-11-27',durableObjects:{N99_DRAIN_JOURNAL:{className:'N99DrainJournal',useSQLite:true}},
+   resourcePersistencePath:join(dir,'state'),outboundService(){throw Error('Unexpected external network');}
+  }));await mf.ready;
+ };
+ await start();
+ const gate=async op=>{
+  const r=await mf.dispatchFetch('https://fixture.invalid/',{method:'POST',body:JSON.stringify(op)});
+  if(r.status!==200)throw Error('gate blocked');return r.json();
+ };
+ const tracked=(fetcher=adapter)=>trackedRunner(f=>productionFirestoreBusinessRunner({env,token:'synthetic-writer',deadline:Date.now()+30000,fetcher:f}),{gate,fetcher});
+ await assert.rejects(tracked()(()=>assert.fail('Uninitialized journal admitted work')));
+ await gate({type:'provision'});
+ await local()(async tx=>{tx.set('n99Settings/dataset',marker);tx.set(path,product);});
+ const hold={type:'hold',windowId:'a'.repeat(32),batchId:'b'.repeat(32)};
+ let entered,release;
+ const atCommit=new Promise(r=>entered=r),resume=new Promise(r=>release=r);
+ const work=tracked(async(url,opt)=>{if(url.endsWith(':commit')){entered();await resume;}return adapter(url,opt);})(async tx=>{const p=await tx.get(path);tx.set(path,{...p,qoldiq:5});});
+ try{
+  await Promise.race([atCommit,work.then(()=>{throw Error('Expected commit not reached');})]);
+  const held=await gate(hold);assert.equal(held.trackedInFlight,1);assert.equal(held.controlledDrain,false);
+  await assert.rejects(tracked()(()=>assert.fail('Held journal admitted work')));
+ }finally{release();await work;}
+ assert.equal((await gate({type:'status'})).controlledDrain,true);
+ assert.equal((await local()(tx=>tx.get(path),{readOnly:true})).qoldiq,5);
+ // The test fixture calls the private DO directly. Real release goes through
+ // authenticated exact-intent Control Worker verification, covered by unit tests.
+ await gate({type:'release',windowId:hold.windowId,batchId:hold.batchId});
+ await assert.rejects(gate(hold));
+ await assert.rejects(tracked(async(url,opt)=>{
+  const r=await adapter(url,opt);
+  if(url.endsWith(':commit')){assert.equal(r.status,200);throw Error('Simulated lost commit response');}
+  return r;
+ })(async tx=>{const p=await tx.get(path);tx.set(path,{...p,qoldiq:4});}));
+ assert.equal((await local()(tx=>tx.get(path),{readOnly:true})).qoldiq,4);
+ const hold2={type:'hold',windowId:'e'.repeat(32),batchId:'f'.repeat(32)};
+ const before=await gate(hold2);assert.equal(before.uncertain,1);assert.equal(before.controlledDrain,false);
+ await mf.dispose();mf=null;await start();
+ assert.deepEqual(await gate({type:'status'}),before);
+ await assert.rejects(gate({type:'release',windowId:hold2.windowId,batchId:hold2.batchId}));
+});
