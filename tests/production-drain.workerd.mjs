@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {trackedRunner} from '../backend/production-drain.mjs';
 import {isLocalFirestoreHost,localFirestoreRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
@@ -25,7 +25,9 @@ const adapter=async(url,options)=>{
  return new Response((await response.text()).replaceAll(demo,production),{status:response.status});
 };
 test('real transaction is counted, concurrent freeze denies admission, ambiguous commit persists across Workerd restart',{timeout:120000},async t=>{
- const dir=await mkdtemp(join(tmpdir(),'n99-drain-fixture-'));let mf;
+ // Workerd resolves module paths relative to the repository working directory.
+ // Keep the disposable module files inside that root, not in the OS temp directory.
+ const dir=await mkdtemp(join(fileURLToPath(new URL('../',import.meta.url)),'.n99-drain-fixture-'));let mf;
  t.after(async()=>{if(mf)await mf.dispose();await rm(dir,{recursive:true,force:true});});
  await writeFile(join(dir,'fixture.mjs'),fixture);
  await writeFile(join(dir,'production-drain.mjs'),await readFile(new URL('../backend/production-drain.mjs',import.meta.url)));
