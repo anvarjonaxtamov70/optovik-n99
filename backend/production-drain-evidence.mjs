@@ -1,13 +1,13 @@
-// Offline verification only: a valid signature does not authorize a journal mutation.
+// Role-separated signed authorization; this verifier alone never mutates storage.
 const hex=(x,n)=>typeof x==='string'&&x.length===n&&/^[0-9a-f]+$/.test(x);
 const requireValue=x=>{if(!x)throw Error('invalid-drain-evidence');};
 const bytes=x=>Uint8Array.from(x.match(/../g),v=>parseInt(v,16));
-const fields=['format','project','reviewedCommit','epoch','batchId','windowId','operationId','attempt','commitSha256','checkedAt','expiresAt','status','evidenceSha256'];
+const fields=['format','project','reviewedCommit','epoch','batchId','windowId','operationId','attempt','commitSha256','checkedAt','expiresAt','status','evidenceSha256','action'];
 export function drainEvidenceMessage(record){
  requireValue(record&&typeof record==='object'&&Object.keys(record).length===fields.length&&fields.every(k=>Object.hasOwn(record,k)));
  requireValue(record.format==='n99-drain-reconciliation-v1'&&record.project==='optovikn99'&&hex(record.reviewedCommit,40)&&hex(record.epoch,64)&&hex(record.batchId,32)&&hex(record.windowId,32)&&hex(record.operationId,32)&&hex(record.commitSha256,64)&&hex(record.evidenceSha256,64));
  requireValue(Number.isSafeInteger(record.attempt)&&record.attempt>=1&&record.attempt<=4&&Number.isSafeInteger(record.checkedAt)&&Number.isSafeInteger(record.expiresAt)&&record.checkedAt>0&&record.expiresAt>record.checkedAt&&record.expiresAt-record.checkedAt<=300000);
- requireValue(record.status==='COMMIT_RECEIPT_VERIFIED');
+ requireValue(record.status==='COMMIT_RECEIPT_VERIFIED'&&record.action==='SETTLE_CONFIRMED_OPERATION');
  return new TextEncoder().encode(JSON.stringify(fields.map(k=>record[k])));
 }
 export async function verifyDrainEvidence({record,readerSignature,ownerSignature,readerPublicKey,ownerPublicKey,expected,now=Date.now()}){

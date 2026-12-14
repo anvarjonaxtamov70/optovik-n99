@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
+import {drainEvidenceMessage} from '../backend/production-drain-evidence.mjs';
 import {readDrainCommitReceipt} from '../backend/production-drain-readback.mjs';
 import {trackedRunner} from '../backend/production-drain.mjs';
 import {isLocalFirestoreHost,localFirestoreRunner,productionFirestoreBusinessRunner} from '../backend/firestore-rest.mjs';
@@ -32,11 +33,15 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  t.after(async()=>{if(mf)await mf.dispose();await rm(dir,{recursive:true,force:true});});
  await writeFile(join(dir,'fixture.mjs'),fixture);
  await writeFile(join(dir,'production-drain.mjs'),await readFile(new URL('../backend/production-drain.mjs',import.meta.url)));
- const start=async(bootstrap='disabled')=>{
+ await writeFile(join(dir,'production-drain-evidence.mjs'),await readFile(new URL('../backend/production-drain-evidence.mjs',import.meta.url)));
+ const readerKey=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']),ownerKey=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
+ const rawHex=bytes=>Buffer.from(bytes).toString('hex');
+ const reviewedCommit='a'.repeat(40);
+ const start=async(bootstrap='disabled',reconciliation='disabled')=>{
   mf=new Miniflare(convertV4MiniflareOptions({
-   modules:['fixture','production-drain'].map(x=>({type:'ESModule',path:join(dir,x+'.mjs')})),
+   modules:['fixture','production-drain','production-drain-evidence'].map(x=>({type:'ESModule',path:join(dir,x+'.mjs')})),
    compatibilityDate:'2026-11-27',durableObjects:{N99_DRAIN_JOURNAL:{className:'N99DrainJournal',useSQLite:true},N99_DRAIN_ANCHOR:{className:'N99DrainAnchor',useSQLite:true}},
-   bindings:{N99_DRAIN_EPOCH:'f'.repeat(64),N99_DRAIN_BOOTSTRAP:bootstrap},
+   bindings:{N99_DRAIN_EPOCH:'f'.repeat(64),N99_DRAIN_BOOTSTRAP:bootstrap,N99_DRAIN_RECONCILIATION_ENABLED:reconciliation,N99_DRAIN_REVIEWED_COMMIT:reviewedCommit,N99_DRAIN_READER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',readerKey.publicKey)),N99_DRAIN_OWNER_PUBLIC_KEY:rawHex(await crypto.subtle.exportKey('raw',ownerKey.publicKey))},
    resourcePersistencePath:join(dir,'state'),outboundService(){throw Error('Unexpected external network');}
   }));await mf.ready;
  };
@@ -95,4 +100,20 @@ test('real transaction is counted, concurrent freeze denies admission, ambiguous
  await assert.rejects(gate({type:'provision'}));
  await mf.dispose();mf=null;await start();
  assert.deepEqual(await gate({type:'status'}),before);
+ const checkedAt=observed.checkedAt,record={format:'n99-drain-reconciliation-v1',project:'optovikn99',reviewedCommit,epoch:before.epoch,batchId:hold2.batchId,windowId:hold2.windowId,operationId:operation.operationId,attempt:operation.attempt,commitSha256:operation.commitSha256,checkedAt,expiresAt:checkedAt+120000,status:observed.status,evidenceSha256:rawHex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(observed)))),action:'SETTLE_CONFIRMED_OPERATION'};
+ const sign=async(role,key)=>{
+  const prefix=new TextEncoder().encode('N99-DRAIN-EVIDENCE-V1:'+role+':'),message=drainEvidenceMessage(record);
+  const signed=new Uint8Array(prefix.length+message.length);signed.set(prefix);signed.set(message,prefix.length);
+  return rawHex(await crypto.subtle.sign('Ed25519',key.privateKey,signed));
+ };
+ const reconcile={type:'reconcile',record,readerSignature:await sign('reader',readerKey),ownerSignature:await sign('owner',ownerKey)};
+ await assert.rejects(gate(reconcile)); // default disabled
+ await mf.dispose();mf=null;await start('disabled','enabled');
+ await assert.rejects(gate({...reconcile,ownerSignature:reconcile.readerSignature}));
+ const reconciled=await gate(reconcile);
+ assert.equal(reconciled.mode,'held');assert.equal(reconciled.controlledDrain,true);assert.equal(reconciled.releasePermitted,false);
+ await mf.dispose();mf=null;await start('disabled','enabled');
+ assert.equal((await gate({type:'status'})).mode,'held');
+ assert.equal((await gate({type:'status'})).trackedInFlight,0);
+ await assert.rejects(gate(reconcile));await assert.rejects(gate({type:'admit',id:'1'.repeat(32)}));
 });
