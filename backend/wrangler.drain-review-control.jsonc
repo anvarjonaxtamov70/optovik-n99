@@ -1,0 +1,44 @@
+{
+  "name": "optovik-n99-drain-review-control",
+  "main": "production-drain-private-control.mjs",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": false
+  },
+  "vars": {
+    "N99_DRAIN_EPOCH": "",
+    "N99_DRAIN_BOOTSTRAP": "disabled",
+    "N99_DRAIN_PRIVATE_CONTROL": "disabled",
+    "N99_DRAIN_RECONCILIATION_ENABLED": "disabled",
+    "N99_DRAIN_REVIEWED_COMMIT": "",
+    "N99_DRAIN_READER_PUBLIC_KEY": "",
+    "N99_DRAIN_OWNER_PUBLIC_KEY": "",
+    "N99_DRAIN_CONTROL_ORIGIN": ""
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "N99_DRAIN_JOURNAL",
+        "class_name": "N99DrainJournal"
+      },
+      {
+        "name": "N99_DRAIN_ANCHOR",
+        "class_name": "N99DrainAnchor",
+        "script_name": "optovik-n99-drain-review-anchor"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "N99DrainJournal"
+      ]
+    }
+  ]
+}
