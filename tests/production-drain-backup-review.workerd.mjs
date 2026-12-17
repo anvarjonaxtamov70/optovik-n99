@@ -13,7 +13,28 @@ const businessFixture=`export default {fetch(req,env){
  const ns=env.N99_DRAIN_JOURNAL;return ns.get(ns.idFromName('optovikn99-business-drain-v1')).fetch('https://n99-drain.internal/backup-v1',{method:'POST',body:req.body});
 }};`;
 const opFixture=`export default {fetch(req,env){return env.CONTROL.fetch(req);}};`;
-test('actual isolated SQLite Journal/Anchor read-only export across Workerd restart',{timeout:120000},async t=>{
+// Test-only restore fixture, never referenced by a Wrangler configuration.
+const restoreFixture=`import {verifyLogicalBackup,readLogicalRows} from './production-drain-backup-review.mjs';
+export class RestoreTestObject{
+ constructor(state){this.storage=state.storage;}
+ async fetch(req){
+  const {kind,bundle,expected}=await req.json();
+  if(!['journal','anchor'].includes(kind))throw Error('invalid fixture kind');
+  await verifyLogicalBackup(bundle,expected);
+  await this.storage.transaction(async tx=>{
+   if((await tx.list({limit:1})).size!==0)throw Error('restore fixture not empty');
+   for(const [key,value] of bundle.payload[kind])await tx.put(key,value);
+  });
+  return Response.json(await readLogicalRows(this.storage,kind,expected));
+ }
+}
+export default {fetch(req,env){
+ const kind=new URL(req.url).pathname.slice(1);
+ if(!['journal','anchor'].includes(kind))return new Response(null,{status:404});
+ const ns=env.RESTORE;
+ return ns.get(ns.idFromName(kind)).fetch(req);
+}};`;
+test('actual isolated SQLite Journal/Anchor read-only export and separate SQLite recovery across Workerd restart',{timeout:120000},async t=>{
  const dir=await mkdtemp(join(fileURLToPath(new URL('../',import.meta.url)),'.n99-backup-review-'));let mf;
  t.after(async()=>{if(mf)await mf.dispose();await rm(dir,{recursive:true,force:true});});
  const files=['production-drain','production-drain-evidence','production-drain-private-control','production-drain-anchor-host','production-drain-backup-review','production-drain-backup-control-review','production-drain-backup-anchor-review'];
@@ -57,4 +78,16 @@ test('actual isolated SQLite Journal/Anchor read-only export across Workerd rest
  const b2=await r2.json();assert.deepEqual(b2.payload.journal,b.payload.journal);assert.deepEqual(b2.payload.anchor,b.payload.anchor);
  assert.equal((await (await call('status')).json()).controlledDrain,true);
  assert.equal(b2.payload.limitations.releaseAuthorized,false);
+ // Dispose the source first, and restore to two fresh synthetic objects in a
+ // separate persistence directory. No endpoint or restore code is shipped in a host.
+ await mf.dispose();mf=null;
+ await writeFile(join(dir,'restore-fixture.mjs'),restoreFixture);
+ mf=new Miniflare(convertV4MiniflareOptions({resourcePersistencePath:join(dir,'restore-state'),workers:[
+  {name:'restore-fixture',...common,modules:mods('restore-fixture',...base),
+   durableObjects:{RESTORE:{className:'RestoreTestObject',useSQLite:true}}}
+ ]}));await mf.ready;
+ for(const kind of ['journal','anchor']){
+  const r=await mf.dispatchFetch('https://fixture.invalid/'+kind,{method:'POST',body:JSON.stringify({kind,bundle:b2,expected:p})});
+  assert.equal(r.status,200);assert.deepEqual(await r.json(),b2.payload[kind]);
+ }
 });
