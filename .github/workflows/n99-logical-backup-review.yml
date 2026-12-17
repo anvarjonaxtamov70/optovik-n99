@@ -1,0 +1,24 @@
+name: N99 logical backup review only
+on:
+  push:
+    branches: ['codex/n99-logical-backup-review-20261217']
+permissions:
+  contents: read
+jobs:
+  isolated-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: New logical backup unit tests (no production credentials)
+        run: node --test tests/production-drain-backup-review.test.mjs
+      - name: New isolated SQLite Durable Objects rehearsal
+        run: |
+          npm install --prefix "$RUNNER_TEMP/n99-backup-test" --no-save --package-lock=false --ignore-scripts miniflare@5.20261207.0
+          export N99_MINIFLARE_ENTRY="$RUNNER_TEMP/n99-backup-test/node_modules/miniflare/dist/src/index.js"
+          node --test tests/production-drain-backup-review.workerd.mjs
