@@ -96,3 +96,23 @@ test('offline verification and synthetic reconstruction preserve the application
  assert.deepEqual(await readLogicalRows(a.storage,'anchor',p),b.payload.anchor);
  assert.equal(j.writes()+a.writes(),0);
 });
+
+test('non-JSON and oversized application entries fail closed',async()=>{
+ const cases=[new Date(),new Uint8Array(16),'x'.repeat(4*1024*1024+1),Number.NaN];
+ for(const bad of cases){
+  const s=state();s.extra=bad;
+  await assert.rejects(readLogicalRows(mock([[jkey,s]]).storage,'journal',p));
+ }
+});
+test('offline verifier CLI accepts only privately stored matching archive and rejects tamper',async t=>{
+ const {mkdtemp,writeFile,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os'),{join}=await import('node:path'),{execFileSync}=await import('node:child_process');
+ const dir=await mkdtemp(join(tmpdir(),'n99-logical-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const expected=join(dir,'scope.json'),archive=join(dir,'archive.json');
+ const b=await buildLogicalBackup(p,rows(),anchorRows(),123);
+ await writeFile(expected,JSON.stringify(p),{mode:0o600});await writeFile(archive,JSON.stringify(b),{mode:0o600});
+ const run=()=>execFileSync(process.execPath,['scripts/verify-n99-logical-backup.mjs',expected,archive],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ const v=JSON.parse(run());assert.equal(v.status,'LOGICAL_BACKUP_VERIFIED');assert.equal(v.releaseAuthorized,false);
+ b.payload.limitations.releaseAuthorized=true;await writeFile(archive,JSON.stringify(b));
+ assert.throws(run,e=>e.status===1&&!String(e.stderr).includes(p.epoch));
+});
