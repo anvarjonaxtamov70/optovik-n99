@@ -13,17 +13,28 @@ const hex=(v,n)=>typeof v==='string'&&v.length===n&&/^[a-f0-9]+$/.test(v);
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&[Object.prototype,null].includes(Object.getPrototypeOf(v));
 const exact=(v,keys)=>obj(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const bytes=v=>encoder.encode(v).byteLength;
-function canonical(v,depth=0){
- need(depth<=24);
- if(v===null||typeof v==='boolean'||typeof v==='string')return JSON.stringify(v);
- if(typeof v==='number'){need(Number.isSafeInteger(v)&&!Object.is(v,-0));return JSON.stringify(v);}
- if(Array.isArray(v)){
-  need(v.length<=MAX_ROWS*8&&Object.keys(v).length===v.length);
-  return '['+v.map(x=>canonical(x,depth+1)).join(',')+']';
- }
- need(obj(v));
- const keys=Object.keys(v).sort();need(keys.length<=MAX_ROWS*8);
- return '{'+keys.map(k=>JSON.stringify(k)+':'+canonical(v[k],depth+1)).join(',')+'}';
+function canonical(value){
+ // Bound traversal and serialization before building a large output string.
+ const limit=9*1024*1024,chunks=[];let size=0,nodes=0;
+ const add=s=>{size+=s.length;need(size<=limit);chunks.push(s);};
+ const visit=(v,depth)=>{
+  need(depth<=24&&++nodes<=200000);
+  if(typeof v==='string'){need(v.length<=MAX_BYTES);add(JSON.stringify(v));return;}
+  if(v===null||typeof v==='boolean'){add(JSON.stringify(v));return;}
+  if(typeof v==='number'){need(Number.isSafeInteger(v)&&!Object.is(v,-0));add(JSON.stringify(v));return;}
+  if(Array.isArray(v)){
+   need(v.length<=MAX_ROWS*8&&Object.keys(v).length===v.length&&Object.getOwnPropertySymbols(v).length===0);
+   add('[');
+   for(let i=0;i<v.length;i++){need(Object.hasOwn(v,i));if(i)add(',');visit(v[i],depth+1);}
+   add(']');return;
+  }
+  need(obj(v)&&Object.getOwnPropertySymbols(v).length===0);
+  const keys=Object.keys(v).sort();need(keys.length<=MAX_ROWS*8&&Object.getOwnPropertyNames(v).length===keys.length);
+  add('{');for(let i=0;i<keys.length;i++){
+   const k=keys[i];need(k.length<=MAX_BYTES);if(i)add(',');add(JSON.stringify(k));add(':');visit(v[k],depth+1);
+  }add('}');
+ };
+ visit(value,0);return chunks.join('');
 }
 async function sha(s){
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
