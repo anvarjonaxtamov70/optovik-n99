@@ -1,0 +1,7 @@
+# N99 live-code preservation — review only
+
+The previous dry-run bundles were built, but their byte hashes did not match active CTL/Anchor modules. Do not claim provenance from that result. This draft changes only the review backup adapters. A later operator plan may preserve all exact active module bytes and names, add a disjoint wrapper module, and explicitly inherit bindings from the exact live version. The original exports are retained, except the existing DO class export is subclassed to expose the authenticated logical read route. No migrations, routes, namespace changes, production traffic, secrets, releases, or live restores are authorized here.
+
+The disabled route delegates to the original implementation. The enabled logical read route requires independent backup and appropriate existing admin credentials, exact epoch/window/batch/commit, no alarms and no unresolved operations. Private fields hold the backup-only context, avoiding assumptions about the original class's instance fields. The original control default handler is accepted only if it has the reviewed plain single-fetch shape. The original anchor default is unchanged.
+
+Unit and synthetic SQLite emulator tests do not prove active code provenance, historical custody, complete route visibility, old-caller fencing, or actual-data restore. An inactive upload, deployment, backup capture, credential changes and release each require separate explicit scoped authorization and readback. Do not bypass the existing HOLD or create another journal/anchor namespace.

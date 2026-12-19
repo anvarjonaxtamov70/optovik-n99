@@ -1,4 +1,6 @@
-// Review-only alternative anchor host; public fetch remains 404.
-import original from './production-drain-anchor-host.mjs';
-export {BackupReviewAnchor as N99DrainAnchor} from './production-drain-backup-review.mjs';
-export default original;
+// Review-only: keep the original anchor HTTP handler, subclass the original class.
+import {N99DrainAnchor as OriginalAnchor} from './production-drain-anchor-host.mjs';
+import {createBackupAnchor} from './production-drain-backup-review.mjs';
+export * from './production-drain-anchor-host.mjs';
+export const N99DrainAnchor=createBackupAnchor(OriginalAnchor);
+export {default} from './production-drain-anchor-host.mjs';
