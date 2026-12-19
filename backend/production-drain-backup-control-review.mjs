@@ -1,8 +1,6 @@
-// Review-only alternative host. No deployment/configuration authorization.
-import original from './production-drain-private-control.mjs';
-import {BACKUP_PATH,BackupReviewJournal,privateBackupControl} from './production-drain-backup-review.mjs';
-export {BackupReviewJournal as N99DrainJournal};
-export default {fetch(req,env){
- if(new URL(req.url).pathname===BACKUP_PATH)return privateBackupControl(req,env);
- return original.fetch(req,env);
-}};
+// Review-only: retain original exports and delegate all existing operations.
+import original,{N99DrainJournal as OriginalJournal} from './production-drain-private-control.mjs';
+import {createBackupJournal,preserveControl} from './production-drain-backup-review.mjs';
+export * from './production-drain-private-control.mjs';
+export const N99DrainJournal=createBackupJournal(OriginalJournal);
+export default preserveControl(original);

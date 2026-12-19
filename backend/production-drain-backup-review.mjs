@@ -128,30 +128,40 @@ export async function verifyLogicalBackup(bundle,expected){
 const response=(v,status=200)=>Response.json(v,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const requestOptions=(e,p)=>({method:'POST',headers:{'Content-Type':'application/json',
  'N99-Drain-Internal-Admin':e.N99_DRAIN_INTERNAL_ADMIN_TOKEN,'N99-Backup-Read-Token':e.N99_DRAIN_BACKUP_READ_TOKEN},body:JSON.stringify(p)});
-export class BackupReviewAnchor extends N99DrainAnchor{
+export function createBackupAnchor(Base){
+ if(typeof Base!=='function')throw Error('missing original class');
+ return class BackupReviewAnchor extends Base{
+ #backupEnv; #backupStorage;
+ constructor(state,env){super(state,env);this.#backupEnv=env;this.#backupStorage=state.storage;}
  async fetch(req){
-  if(new URL(req.url).pathname!=='/backup-v1')return super.fetch(req);
-  try{internal(req,this.env,AURL);const p=await readSpec(req);pinned(this.env,p);
-   return response({rows:await readLogicalRows(this.storage,'anchor',p)});
+  if(this.#backupEnv.N99_DRAIN_BACKUP_READ_ENABLED!=='enabled'||new URL(req.url).pathname!=='/backup-v1')return super.fetch(req);
+  try{internal(req,this.#backupEnv,AURL);const p=await readSpec(req);pinned(this.#backupEnv,p);
+   return response({rows:await readLogicalRows(this.#backupStorage,'anchor',p)});
   }catch{return response({error:'logical-backup-unavailable'},409);}
  }
+};
 }
-export class BackupReviewJournal extends N99DrainJournal{
+export function createBackupJournal(Base){
+ if(typeof Base!=='function')throw Error('missing original class');
+ return class BackupReviewJournal extends Base{
+ #backupEnv; #backupStorage;
+ constructor(state,env){super(state,env);this.#backupEnv=env;this.#backupStorage=state.storage;}
  async fetch(req){
-  if(new URL(req.url).pathname!=='/backup-v1')return super.fetch(req);
+  if(this.#backupEnv.N99_DRAIN_BACKUP_READ_ENABLED!=='enabled'||new URL(req.url).pathname!=='/backup-v1')return super.fetch(req);
   try{
-   internal(req,this.env,JURL);const p=await readSpec(req);pinned(this.env,p);
-   const ns=this.env.N99_DRAIN_ANCHOR,anchor=ns.get(ns.idFromName('optovikn99-drain-anchor-v1'));
+   internal(req,this.#backupEnv,JURL);const p=await readSpec(req);pinned(this.#backupEnv,p);
+   const ns=this.#backupEnv.N99_DRAIN_ANCHOR,anchor=ns.get(ns.idFromName('optovikn99-drain-anchor-v1'));
    const readAnchor=async()=>{
-    const r=await anchor.fetch(AURL,requestOptions(this.env,p));need(r.status===200);
+    const r=await anchor.fetch(AURL,requestOptions(this.#backupEnv,p));need(r.status===200);
     const v=await r.json();need(exact(v,['rows']));validateRows('anchor',v.rows,p);return v.rows;
    };
-   const a1=await readAnchor(),j1=await readLogicalRows(this.storage,'journal',p);
-   const a2=await readAnchor(),j2=await readLogicalRows(this.storage,'journal',p);
+   const a1=await readAnchor(),j1=await readLogicalRows(this.#backupStorage,'journal',p);
+   const a2=await readAnchor(),j2=await readLogicalRows(this.#backupStorage,'journal',p);
    need(canonical(a1)===canonical(a2)&&canonical(j1)===canonical(j2));
    return response(await buildLogicalBackup(p,j2,a2));
   }catch{return response({error:'logical-backup-unavailable'},409);}
  }
+};
 }
 // Private control service binding only; never add this to a public/business Worker.
 export async function privateBackupControl(req,e){
@@ -165,3 +175,18 @@ export async function privateBackupControl(req,e){
   const bundle=await r.json();await verifyLogicalBackup(bundle,p);return response(bundle);
  }catch{return response({error:'logical-backup-unavailable'},403);}
 }
+// Existing control surface remains identical unless the new flag is deliberately enabled.
+// Fail closed on unexpected default export or handler shape.
+export function preserveControl(original){
+ need(original!==null&&Object.getPrototypeOf(original)===Object.prototype&&
+      Reflect.ownKeys(original).length===1&&Object.hasOwn(original,'fetch')&&typeof original.fetch==='function');
+ return {fetch(req,env,ctx){
+  if(env?.N99_DRAIN_BACKUP_READ_ENABLED==='enabled'&&new URL(req.url).pathname===BACKUP_PATH)
+   return privateBackupControl(req,env);
+  return original.fetch.call(original,req,env,ctx);
+ }};
+}
+
+// Retained PR88 review exports; callers may instead supply original live classes.
+export const BackupReviewAnchor=createBackupAnchor(N99DrainAnchor);
+export const BackupReviewJournal=createBackupJournal(N99DrainJournal);
